@@ -1,4 +1,4 @@
-import type { RpcInput } from "@getpaseo/plugin";
+import { findSvgIconProblem, type RpcInput } from "@getpaseo/plugin";
 import { execFile } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import { access, readFile, readdir, stat } from "node:fs/promises";
@@ -113,7 +113,14 @@ function isPathInsideRoot(rootPath: string, candidatePath: string): boolean {
   );
 }
 
-async function readIconAsDataUri(filePath: string): Promise<string | null> {
+interface ResolvedIconPayload {
+  dataUri: string | null;
+  svg: string | null;
+}
+
+const EMPTY_ICON: ResolvedIconPayload = { dataUri: null, svg: null };
+
+async function readIconAsset(filePath: string): Promise<ResolvedIconPayload | null> {
   const ext = path.extname(filePath).toLowerCase();
   const mime = MIME_BY_EXT[ext];
   if (!mime) {
@@ -125,13 +132,25 @@ async function readIconAsDataUri(filePath: string): Promise<string | null> {
       return null;
     }
     const bytes = await readFile(filePath);
-    return `data:${mime};base64,${bytes.toString("base64")}`;
+    const dataUri = `data:${mime};base64,${bytes.toString("base64")}`;
+    let svg: string | null = null;
+    if (ext === ".svg") {
+      const text = bytes
+        .toString("utf8")
+        .replace(/^\uFEFF/, "")
+        .replace(/^\s*<\?xml[\s\S]*?\?>\s*/i, "")
+        .trim();
+      if (text && findSvgIconProblem(text) === null) {
+        svg = text;
+      }
+    }
+    return { dataUri, svg };
   } catch {
     return null;
   }
 }
 
-async function findCustomPaseoIcon(projectId: string): Promise<string | null> {
+async function findCustomPaseoIcon(projectId: string): Promise<ResolvedIconPayload | null> {
   const paseoHome = process.env.PASEO_HOME || path.join(homedir(), ".paseo");
   const customDirs = [
     path.join(paseoHome, "projects", "icons"),
@@ -140,9 +159,9 @@ async function findCustomPaseoIcon(projectId: string): Promise<string | null> {
   for (const dir of customDirs) {
     for (const ext of Object.keys(MIME_BY_EXT)) {
       const candidate = path.join(dir, `${projectId}${ext}`);
-      const uri = await readIconAsDataUri(candidate);
-      if (uri) {
-        return uri;
+      const asset = await readIconAsset(candidate);
+      if (asset) {
+        return asset;
       }
     }
   }
@@ -181,7 +200,7 @@ async function resolveAssetHref(
   rootPath: string,
   baseDir: string,
   href: string,
-): Promise<string | null> {
+): Promise<ResolvedIconPayload | null> {
   const stripped = href.replace(/^\/+/, "");
   const candidateBases = href.startsWith("/")
     ? [
@@ -199,15 +218,17 @@ async function resolveAssetHref(
     if (!isPathInsideRoot(rootPath, candidate)) {
       continue;
     }
-    const uri = await readIconAsDataUri(candidate);
-    if (uri) {
-      return uri;
+    const asset = await readIconAsset(candidate);
+    if (asset) {
+      return asset;
     }
   }
   return null;
 }
 
-async function findIconFromHtmlOrManifest(rootPath: string): Promise<string | null> {
+async function findIconFromHtmlOrManifest(
+  rootPath: string,
+): Promise<ResolvedIconPayload | null> {
   for (const relHtml of HTML_ENTRY_PATHS) {
     const htmlPath = path.join(rootPath, relHtml);
     try {
@@ -219,9 +240,9 @@ async function findIconFromHtmlOrManifest(rootPath: string): Promise<string | nu
       const hrefs = extractHtmlIconHrefs(html);
       const htmlDir = path.dirname(htmlPath);
       for (const href of hrefs) {
-        const uri = await resolveAssetHref(rootPath, htmlDir, href);
-        if (uri) {
-          return uri;
+        const asset = await resolveAssetHref(rootPath, htmlDir, href);
+        if (asset) {
+          return asset;
         }
       }
     } catch {
@@ -253,9 +274,9 @@ async function findIconFromHtmlOrManifest(rootPath: string): Promise<string | nu
         }
       }
       for (const src of srcs) {
-        const uri = await resolveAssetHref(rootPath, manifestDir, src);
-        if (uri) {
-          return uri;
+        const asset = await resolveAssetHref(rootPath, manifestDir, src);
+        if (asset) {
+          return asset;
         }
       }
     } catch {
@@ -266,18 +287,18 @@ async function findIconFromHtmlOrManifest(rootPath: string): Promise<string | nu
   return null;
 }
 
-async function findIconInDirectory(dir: string): Promise<string | null> {
+async function findIconInDirectory(dir: string): Promise<ResolvedIconPayload | null> {
   for (const filename of ICON_FILENAME_PRIORITY) {
     const candidate = path.join(dir, filename);
-    const uri = await readIconAsDataUri(candidate);
-    if (uri) {
-      return uri;
+    const asset = await readIconAsset(candidate);
+    if (asset) {
+      return asset;
     }
   }
   return null;
 }
 
-async function findIconByBfs(rootPath: string): Promise<string | null> {
+async function findIconByBfs(rootPath: string): Promise<ResolvedIconPayload | null> {
   const queue: Array<{ dir: string; depth: number }> = [{ dir: rootPath, depth: 0 }];
   let visitedDirs = 0;
   let bestCandidate: { filePath: string; score: number } | null = null;
@@ -327,7 +348,7 @@ async function findIconByBfs(rootPath: string): Promise<string | null> {
   if (!bestCandidate) {
     return null;
   }
-  return readIconAsDataUri(bestCandidate.filePath);
+  return readIconAsset(bestCandidate.filePath);
 }
 
 let cachedLocalServerId: string | null | undefined;
@@ -346,37 +367,84 @@ async function getLocalServerId(): Promise<string | null> {
   return cachedLocalServerId;
 }
 
+interface LocalProjectRecord {
+  projectId: string;
+  rootPath: string;
+}
+
+async function findLocalProjectRecord(
+  projectId: string,
+): Promise<LocalProjectRecord | null> {
+  const paseoHome = process.env.PASEO_HOME || path.join(homedir(), ".paseo");
+  try {
+    const raw = await readFile(path.join(paseoHome, "projects", "projects.json"), "utf8");
+    const list = JSON.parse(raw) as Array<{
+      projectId?: string;
+      rootPath?: string;
+      archivedAt?: string | null;
+    }>;
+    if (!Array.isArray(list)) {
+      return null;
+    }
+    const found = list.find(
+      (item) => item?.projectId === projectId && typeof item.rootPath === "string",
+    );
+    return found && found.rootPath
+      ? { projectId: found.projectId!, rootPath: found.rootPath }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function isOwnedByLocalDaemon(
+  projectId: string,
+  hostId?: string,
+): Promise<{ local: boolean; rootPath?: string }> {
+  // Primary check: look up projectId directly in this daemon's registry so
+  // relay clients (e.g. Android/iOS) work regardless of client-side hostId aliases.
+  const record = await findLocalProjectRecord(projectId);
+  if (record) {
+    return { local: true, rootPath: record.rootPath };
+  }
+  const localServerId = await getLocalServerId();
+  if (hostId && localServerId && hostId !== localServerId) {
+    return { local: false };
+  }
+  return { local: true };
+}
+
 export async function getProjectIcon({
   projectId,
   rootPath,
   hostId,
-}: RpcInput<typeof projectIconRpc>): Promise<{ dataUri: string | null }> {
-  const localServerId = await getLocalServerId();
-  if (hostId && localServerId && hostId !== localServerId) {
-    // Do not scan local filesystem paths for projects owned by a remote host.
-    return { dataUri: null };
+}: RpcInput<typeof projectIconRpc>): Promise<ResolvedIconPayload> {
+  const ownership = await isOwnedByLocalDaemon(projectId, hostId);
+  if (!ownership.local) {
+    return EMPTY_ICON;
   }
+  const resolvedRoot = ownership.rootPath ?? rootPath;
 
   const custom = await findCustomPaseoIcon(projectId);
   if (custom) {
-    return { dataUri: custom };
+    return custom;
   }
 
-  const fromHtml = await findIconFromHtmlOrManifest(rootPath);
+  const fromHtml = await findIconFromHtmlOrManifest(resolvedRoot);
   if (fromHtml) {
-    return { dataUri: fromHtml };
+    return fromHtml;
   }
 
   for (const relDir of DIRECT_ICON_DIRS) {
-    const dir = relDir ? path.join(rootPath, relDir) : rootPath;
+    const dir = relDir ? path.join(resolvedRoot, relDir) : resolvedRoot;
     const found = await findIconInDirectory(dir);
     if (found) {
-      return { dataUri: found };
+      return found;
     }
   }
 
-  const bfsFound = await findIconByBfs(rootPath);
-  return { dataUri: bfsFound };
+  const bfsFound = await findIconByBfs(resolvedRoot);
+  return bfsFound ?? EMPTY_ICON;
 }
 
 async function resolvePaseoBinary(): Promise<string> {
@@ -403,8 +471,8 @@ export async function renameProject({
   customName,
   hostId,
 }: RpcInput<typeof projectRenameRpc>): Promise<{ ok: boolean; error: string | null }> {
-  const localServerId = await getLocalServerId();
-  if (hostId && localServerId && hostId !== localServerId) {
+  const ownership = await isOwnedByLocalDaemon(projectId, hostId);
+  if (!ownership.local) {
     return {
       ok: false,
       error: "REMOTE_UNSUPPORTED",
@@ -430,8 +498,8 @@ export async function deleteProject({
   projectId,
   hostId,
 }: RpcInput<typeof projectDeleteRpc>): Promise<{ ok: boolean; error: string | null }> {
-  const localServerId = await getLocalServerId();
-  if (hostId && localServerId && hostId !== localServerId) {
+  const ownership = await isOwnedByLocalDaemon(projectId, hostId);
+  if (!ownership.local) {
     return {
       ok: false,
       error: "REMOTE_UNSUPPORTED",

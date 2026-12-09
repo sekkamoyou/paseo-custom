@@ -10,6 +10,7 @@ export const projectIconRpc = defineRpc({
   }),
   output: z.object({
     dataUri: z.string().nullable(),
+    svg: z.string().nullable(),
   }),
 });
 

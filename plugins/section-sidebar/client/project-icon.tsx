@@ -1,8 +1,9 @@
 import type { PluginProjectSnapshot } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Image, StyleSheet, Text, View } from "react-native";
+import { Image, Platform, StyleSheet, Text, View } from "react-native";
 import { projectIconRpc } from "../shared/rpc";
 
 const AVATAR_PALETTE = [
@@ -59,16 +60,34 @@ export function ProjectIcon({ project, size = 18 }: ProjectIconProps) {
       }),
     staleTime: 5 * 60 * 1000,
     gcTime: 15 * 60 * 1000,
-    retry: false,
+    retry: 2,
+    retryDelay: (attempt) => Math.min(1000 * (attempt + 1), 3000),
   });
 
+  const svg = data?.svg ?? null;
   const dataUri = data?.dataUri ?? null;
+  const canRenderDataUri =
+    Boolean(dataUri) &&
+    (Platform.OS === "web" || !dataUri!.startsWith("data:image/svg+xml"));
 
   useEffect(() => {
     setImageError(false);
-  }, [dataUri]);
+  }, [dataUri, svg]);
 
-  if (dataUri && !imageError) {
+  if (svg) {
+    return (
+      <View
+        style={[
+          styles.imageWrap,
+          { width: size, height: size, borderRadius: Math.max(4, Math.round(size * 0.24)) },
+        ]}
+      >
+        <Icon icon={{ svg }} size={size} />
+      </View>
+    );
+  }
+
+  if (canRenderDataUri && dataUri && !imageError) {
     return (
       <View
         style={[
