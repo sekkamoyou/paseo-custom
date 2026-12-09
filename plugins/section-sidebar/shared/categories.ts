@@ -1,0 +1,327 @@
+import { defineSettings } from "@getpaseo/plugin";
+import { z } from "zod";
+
+export const EXPLICIT_UNASSIGNED = "__unassigned__";
+export const UNASSIGNED_SECTION_ID = "__other__";
+
+export const SECTION_COLOR_OPTIONS = [
+  { key: "blue", hex: "#3b82f6" },
+  { key: "emerald", hex: "#10b981" },
+  { key: "amber", hex: "#f59e0b" },
+  { key: "violet", hex: "#8b5cf6" },
+  { key: "rose", hex: "#f43f5e" },
+  { key: "cyan", hex: "#06b6d4" },
+  { key: "slate", hex: "#64748b" },
+] as const;
+
+export const SectionColorSchema = z.enum([
+  "blue",
+  "emerald",
+  "amber",
+  "violet",
+  "rose",
+  "cyan",
+  "slate",
+]);
+export type SectionColorKey = z.infer<typeof SectionColorSchema>;
+
+export const SECTION_ICON_OPTIONS = [
+  "Briefcase",
+  "User",
+  "Folder",
+  "Rocket",
+  "Code",
+  "Building2",
+  "Sparkles",
+  "FlaskConical",
+  "Globe",
+  "Layers",
+] as const;
+
+export const SectionIconSchema = z.enum(SECTION_ICON_OPTIONS);
+export type SectionIconName = z.infer<typeof SectionIconSchema>;
+
+export const CategorySectionSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  icon: SectionIconSchema.default("Folder"),
+  color: SectionColorSchema.default("blue"),
+});
+export type CategorySection = z.infer<typeof CategorySectionSchema>;
+
+export const AutoRuleSchema = z.object({
+  id: z.string().min(1),
+  pathPrefix: z.string().min(1),
+  sectionId: z.string().min(1),
+});
+export type AutoRule = z.infer<typeof AutoRuleSchema>;
+
+export const DEFAULT_SECTIONS: CategorySection[] = [
+  { id: "work", name: "Work", icon: "Briefcase", color: "blue" },
+  { id: "personal", name: "Personal", icon: "User", color: "emerald" },
+];
+
+export const CategorySettingsSchema = z.object({
+  sections: z.array(CategorySectionSchema).default(DEFAULT_SECTIONS),
+  /** Maps project ref key (or legacy project id) to sectionId or EXPLICIT_UNASSIGNED. */
+  projectAssignments: z.record(z.string(), z.string()).default({}),
+  /** Maps sectionId (or UNASSIGNED_SECTION_ID) to an ordered list of project ref keys. */
+  projectOrderBySection: z.record(z.string(), z.array(z.string())).default({}),
+  /** Maps project ref key to an ordered list of workspace ref keys. */
+  workspaceOrderByProject: z.record(z.string(), z.array(z.string())).default({}),
+  /** Path-based auto-categorization is off by default. */
+  autoCategorizeEnabled: z.boolean().default(false),
+  autoRules: z.array(AutoRuleSchema).default([]),
+  showEmptySections: z.boolean().default(true),
+});
+
+export type CategorySettingsValues = z.infer<typeof CategorySettingsSchema>;
+
+export const DEFAULT_CATEGORY_SETTINGS: CategorySettingsValues = {
+  sections: DEFAULT_SECTIONS,
+  projectAssignments: {},
+  projectOrderBySection: {},
+  workspaceOrderByProject: {},
+  autoCategorizeEnabled: false,
+  autoRules: [],
+  showEmptySections: true,
+};
+
+export const categorySettings = defineSettings({
+  id: "categories",
+  scope: "host",
+  version: 1,
+  schema: CategorySettingsSchema,
+});
+
+export const SidebarUiSettingsSchema = z.object({
+  collapsedSectionIds: z.array(z.string()).default([]),
+  collapsedProjectKeys: z.array(z.string()).default([]),
+});
+
+export type SidebarUiSettingsValues = z.infer<typeof SidebarUiSettingsSchema>;
+
+export const sidebarUiSettings = defineSettings({
+  id: "sidebar-ui",
+  scope: "device",
+  version: 1,
+  schema: SidebarUiSettingsSchema,
+});
+
+export function getSectionColorHex(color: SectionColorKey | string): string {
+  const found = SECTION_COLOR_OPTIONS.find((item) => item.key === color);
+  return found ? found.hex : "#64748b";
+}
+
+export function normalizePathForMatch(rawPath: string): string {
+  const unified = rawPath.trim().replace(/\\/g, "/");
+  if (unified === "/" || unified === "~") {
+    return unified;
+  }
+  return unified.replace(/\/+$/, "");
+}
+
+/**
+ * Matches a project rootPath against a rule prefix.
+ * Supports both absolute paths ("/Users/alice/Git") and tilde prefixes ("~/Git").
+ */
+export function matchesPathPrefix(projectPath: string, rulePrefix: string): boolean {
+  const normalizedProject = normalizePathForMatch(projectPath);
+  const normalizedRule = normalizePathForMatch(rulePrefix);
+  if (!normalizedProject || !normalizedRule) {
+    return false;
+  }
+
+  if (normalizedRule === "~") {
+    return /^\/(Users|home)\/[^/]+(\/|$)/.test(normalizedProject);
+  }
+
+  if (normalizedRule.startsWith("~/")) {
+    const tail = normalizedRule.slice(2);
+    if (!tail) {
+      return false;
+    }
+    const homeMatch = normalizedProject.match(/^\/(Users|home)\/[^/]+\/(.*)$/);
+    if (!homeMatch) {
+      return false;
+    }
+    const relativeProject = homeMatch[2];
+    return relativeProject === tail || relativeProject.startsWith(`${tail}/`);
+  }
+
+  if (normalizedRule === "/") {
+    return normalizedProject.startsWith("/");
+  }
+
+  return (
+    normalizedProject === normalizedRule ||
+    normalizedProject.startsWith(`${normalizedRule}/`)
+  );
+}
+
+export interface ProjectSectionResolution {
+  sectionId: string | null;
+  source: "manual" | "auto" | "none";
+  matchedRuleId?: string;
+}
+
+export function resolveProjectSection(
+  project: { refKey: string; id: string; rootPath: string },
+  settings: CategorySettingsValues,
+): ProjectSectionResolution {
+  const validSectionIds = new Set(settings.sections.map((section) => section.id));
+
+  const manualValue =
+    settings.projectAssignments[project.refKey] ??
+    settings.projectAssignments[project.id];
+
+  if (manualValue === EXPLICIT_UNASSIGNED) {
+    return { sectionId: null, source: "manual" };
+  }
+
+  if (manualValue && validSectionIds.has(manualValue)) {
+    return { sectionId: manualValue, source: "manual" };
+  }
+
+  if (settings.autoCategorizeEnabled && settings.autoRules.length > 0) {
+    let bestRule: AutoRule | null = null;
+    let bestLength = -1;
+
+    for (const rule of settings.autoRules) {
+      if (!validSectionIds.has(rule.sectionId)) {
+        continue;
+      }
+      if (!matchesPathPrefix(project.rootPath, rule.pathPrefix)) {
+        continue;
+      }
+      const ruleLen = normalizePathForMatch(rule.pathPrefix).length;
+      if (ruleLen > bestLength) {
+        bestLength = ruleLen;
+        bestRule = rule;
+      }
+    }
+
+    if (bestRule) {
+      return {
+        sectionId: bestRule.sectionId,
+        source: "auto",
+        matchedRuleId: bestRule.id,
+      };
+    }
+  }
+
+  return { sectionId: null, source: "none" };
+}
+
+export function extractParentDirectory(rootPath: string): string {
+  const normalized = normalizePathForMatch(rootPath);
+  const lastSlash = normalized.lastIndexOf("/");
+  if (lastSlash <= 0) {
+    return normalized || "/";
+  }
+  return normalized.slice(0, lastSlash);
+}
+
+export function formatShortPath(rootPath: string): string {
+  const normalized = normalizePathForMatch(rootPath);
+  return normalized.replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, "~");
+}
+
+export function createUniqueId(prefix: string, name: string, existingIds: readonly string[]): string {
+  const existing = new Set(existingIds);
+  const asciiSlug = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+
+  const base = asciiSlug || `${prefix}-${Date.now().toString(36)}`;
+  if (!existing.has(base)) {
+    return base;
+  }
+  let suffix = 2;
+  while (existing.has(`${base}-${suffix}`)) {
+    suffix += 1;
+  }
+  return `${base}-${suffix}`;
+}
+
+export function applySavedOrder<T extends { readonly key: string }>(
+  items: readonly T[],
+  savedOrder?: readonly string[],
+  unrankedPlacement: "start" | "end" = "start",
+): readonly T[] {
+  if (!savedOrder || savedOrder.length === 0 || items.length <= 1) {
+    return items;
+  }
+  const rank = new Map<string, number>();
+  for (let i = 0; i < savedOrder.length; i += 1) {
+    rank.set(savedOrder[i], i);
+  }
+  const unranked: T[] = [];
+  const ranked: T[] = [];
+  for (const item of items) {
+    if (rank.has(item.key)) {
+      ranked.push(item);
+    } else {
+      unranked.push(item);
+    }
+  }
+  ranked.sort((a, b) => (rank.get(a.key) ?? 0) - (rank.get(b.key) ?? 0));
+  return unrankedPlacement === "start" ? [...unranked, ...ranked] : [...ranked, ...unranked];
+}
+
+export function applySavedWorkspaceOrder<T extends { readonly key: string }>(
+  items: readonly T[],
+  savedOrder?: readonly string[],
+): readonly T[] {
+  return applySavedOrder(items, savedOrder, "start");
+}
+
+export function insertKeyRelative(
+  targetKeys: readonly string[],
+  movingKey: string,
+  targetKey: string | null,
+  position: "before" | "after",
+): string[] {
+  const withoutMoving = targetKeys.filter((key) => key !== movingKey);
+  if (!targetKey) {
+    return position === "before"
+      ? [movingKey, ...withoutMoving]
+      : [...withoutMoving, movingKey];
+  }
+  const targetIndex = withoutMoving.indexOf(targetKey);
+  if (targetIndex < 0) {
+    return [...withoutMoving, movingKey];
+  }
+  const insertAt = position === "before" ? targetIndex : targetIndex + 1;
+  const next = [...withoutMoving];
+  next.splice(insertAt, 0, movingKey);
+  return next;
+}
+
+export function reorderKeys(
+  currentKeys: readonly string[],
+  fromKey: string,
+  toKey: string,
+  position: "before" | "after",
+): string[] {
+  if (fromKey === toKey) {
+    return [...currentKeys];
+  }
+  const fromIndex = currentKeys.indexOf(fromKey);
+  const toIndex = currentKeys.indexOf(toKey);
+  if (fromIndex < 0 || toIndex < 0) {
+    return [...currentKeys];
+  }
+  const next = [...currentKeys];
+  next.splice(fromIndex, 1);
+  const adjustedTargetIndex = next.indexOf(toKey);
+  if (adjustedTargetIndex < 0) {
+    return [...currentKeys];
+  }
+  const insertAt =
+    position === "before" ? adjustedTargetIndex : adjustedTargetIndex + 1;
+  next.splice(insertAt, 0, fromKey);
+  return next;
+}

@@ -1,0 +1,52 @@
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+
+export const projectIconRpc = defineRpc({
+  name: "project.icon.get",
+  input: z.object({
+    projectId: z.string().min(1),
+    rootPath: z.string().min(1),
+    hostId: z.string().optional(),
+  }),
+  output: z.object({
+    dataUri: z.string().nullable(),
+  }),
+});
+
+export const projectRenameRpc = defineRpc({
+  name: "project.rename",
+  input: z.object({
+    projectId: z.string().min(1),
+    customName: z.string().nullable(),
+    hostId: z.string().optional(),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const projectDeleteRpc = defineRpc({
+  name: "project.delete",
+  input: z.object({
+    projectId: z.string().min(1),
+    hostId: z.string().optional(),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const agentRenameRpc = defineRpc({
+  name: "agent.rename",
+  input: z.object({
+    agentId: z.string().min(1),
+    name: z.string().min(1),
+    hostId: z.string().optional(),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    error: z.string().nullable(),
+  }),
+});

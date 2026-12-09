@@ -1,0 +1,166 @@
+import { describe, expect, test } from "bun:test";
+import {
+  CategorySettingsSchema,
+  DEFAULT_CATEGORY_SETTINGS,
+  EXPLICIT_UNASSIGNED,
+  applySavedOrder,
+  applySavedWorkspaceOrder,
+  createUniqueId,
+  extractParentDirectory,
+  formatShortPath,
+  insertKeyRelative,
+  matchesPathPrefix,
+  reorderKeys,
+  resolveProjectSection,
+} from "../shared/categories";
+
+describe("CategorySettingsSchema defaults", () => {
+  test("parses empty object with autoCategorizeEnabled=false and default sections", () => {
+    const parsed = CategorySettingsSchema.parse({});
+    expect(parsed.autoCategorizeEnabled).toBe(false);
+    expect(parsed.sections.map((s) => s.name)).toEqual(["Work", "Personal"]);
+    expect(parsed.autoRules).toEqual([]);
+    expect(parsed.projectAssignments).toEqual({});
+    expect(parsed.projectOrderBySection).toEqual({});
+    expect(parsed.workspaceOrderByProject).toEqual({});
+    expect(parsed.showEmptySections).toBe(true);
+  });
+});
+
+describe("matchesPathPrefix", () => {
+  test("matches absolute prefixes on directory boundaries only", () => {
+    expect(matchesPathPrefix("/Users/alice/Git/company-app", "/Users/alice/Git")).toBe(true);
+    expect(matchesPathPrefix("/Users/alice/Git", "/Users/alice/Git/")).toBe(true);
+    expect(matchesPathPrefix("/Users/alice/Git2/app", "/Users/alice/Git")).toBe(false);
+  });
+
+  test("matches tilde prefixes across macOS and Linux home paths", () => {
+    expect(matchesPathPrefix("/Users/alice/Git/company-app", "~/Git")).toBe(true);
+    expect(matchesPathPrefix("/home/dev/Dev/app", "~/Dev/")).toBe(true);
+    expect(matchesPathPrefix("/Users/alice/DevTools/app", "~/Dev")).toBe(false);
+  });
+});
+
+describe("resolveProjectSection", () => {
+  const project = {
+    refKey: "srv_1:prj_1",
+    id: "prj_1",
+    rootPath: "/Users/alice/Git/company-app",
+  };
+
+  test("does not apply auto rules when autoCategorizeEnabled is false", () => {
+    const settings = {
+      ...DEFAULT_CATEGORY_SETTINGS,
+      autoCategorizeEnabled: false,
+      autoRules: [{ id: "r1", pathPrefix: "~/Git", sectionId: "work" }],
+    };
+    expect(resolveProjectSection(project, settings)).toEqual({
+      sectionId: null,
+      source: "none",
+    });
+  });
+
+  test("picks longest matching auto rule when enabled", () => {
+    const settings = {
+      ...DEFAULT_CATEGORY_SETTINGS,
+      autoCategorizeEnabled: true,
+      autoRules: [
+        { id: "r1", pathPrefix: "~", sectionId: "personal" },
+        { id: "r2", pathPrefix: "~/Git", sectionId: "work" },
+      ],
+    };
+    expect(resolveProjectSection(project, settings)).toEqual({
+      sectionId: "work",
+      source: "auto",
+      matchedRuleId: "r2",
+    });
+  });
+
+  test("manual assignment and explicit unassigned always override auto rules", () => {
+    const manualSettings = {
+      ...DEFAULT_CATEGORY_SETTINGS,
+      autoCategorizeEnabled: true,
+      autoRules: [{ id: "r1", pathPrefix: "~/Git", sectionId: "work" }],
+      projectAssignments: { "srv_1:prj_1": "personal" },
+    };
+    expect(resolveProjectSection(project, manualSettings)).toEqual({
+      sectionId: "personal",
+      source: "manual",
+    });
+
+    const explicitUnassignedSettings = {
+      ...manualSettings,
+      projectAssignments: { "srv_1:prj_1": EXPLICIT_UNASSIGNED },
+    };
+    expect(resolveProjectSection(project, explicitUnassignedSettings)).toEqual({
+      sectionId: null,
+      source: "manual",
+    });
+  });
+});
+
+describe("path & id helpers", () => {
+  test("formats short paths and extracts parent directories", () => {
+    expect(formatShortPath("/Users/alice/Dev/my-app")).toBe("~/Dev/my-app");
+    expect(extractParentDirectory("/Users/alice/Dev/my-app")).toBe("/Users/alice/Dev");
+  });
+
+  test("creates unique IDs for Korean and duplicate names", () => {
+    const first = createUniqueId("sec", "회사", ["work", "personal"]);
+    expect(first.startsWith("sec-")).toBe(true);
+    const dup = createUniqueId("sec", "Work", ["work"]);
+    expect(dup).toBe("work-2");
+  });
+});
+
+describe("ordering helpers", () => {
+  test("applySavedWorkspaceOrder keeps custom order and puts new items first", () => {
+    const items = [{ key: "a" }, { key: "b" }, { key: "c" }, { key: "new" }];
+    const ordered = applySavedWorkspaceOrder(items, ["c", "a", "b", "deleted"]);
+    expect(ordered.map((x) => x.key)).toEqual(["new", "c", "a", "b"]);
+  });
+
+  test("applySavedOrder supports placing new projects at the end", () => {
+    const items = [{ key: "p1" }, { key: "p2" }, { key: "p3" }];
+    const ordered = applySavedOrder(items, ["p2", "p1"], "end");
+    expect(ordered.map((x) => x.key)).toEqual(["p2", "p1", "p3"]);
+  });
+
+  test("reorderKeys moves items cleanly before or after a target", () => {
+    expect(reorderKeys(["a", "b", "c", "d"], "d", "b", "before")).toEqual([
+      "a",
+      "d",
+      "b",
+      "c",
+    ]);
+    expect(reorderKeys(["a", "b", "c", "d"], "a", "c", "after")).toEqual([
+      "b",
+      "c",
+      "a",
+      "d",
+    ]);
+    expect(reorderKeys(["a", "b", "c"], "b", "b", "before")).toEqual([
+      "a",
+      "b",
+      "c",
+    ]);
+  });
+
+  test("insertKeyRelative inserts into same or cross-section lists cleanly", () => {
+    expect(insertKeyRelative(["p1", "p2"], "p3", "p1", "before")).toEqual([
+      "p3",
+      "p1",
+      "p2",
+    ]);
+    expect(insertKeyRelative(["p1", "p2"], "p3", "p2", "after")).toEqual([
+      "p1",
+      "p2",
+      "p3",
+    ]);
+    expect(insertKeyRelative(["p1", "p2"], "p3", null, "after")).toEqual([
+      "p1",
+      "p2",
+      "p3",
+    ]);
+  });
+});

@@ -1,0 +1,45 @@
+import { defineTranslations } from "@getpaseo/plugin/client";
+
+export const messages = defineTranslations({
+  resources: {
+    en: {
+      name: "Split View",
+      command: "Open a session in split view",
+      chooseWorkspace: "Choose a destination workspace",
+      noWorkspaces: "No workspaces are available on this host.",
+      chooseSession: "Choose a session",
+      search: "Search sessions, projects, or hosts",
+      noSessions: "No matching sessions.",
+      untitledSession: "Untitled session",
+      chatUnavailable: "Session chat is unavailable on this client.",
+      workspaceUnavailable: "The destination workspace is unavailable on this host.",
+      openFailed: "Could not open the session in split view.",
+    },
+    ko: {
+      name: "스플릿 뷰",
+      command: "세션을 스플릿으로 열기",
+      chooseWorkspace: "스플릿을 열 워크스페이스 선택",
+      noWorkspaces: "이 호스트에 사용할 수 있는 워크스페이스가 없습니다.",
+      chooseSession: "세션 선택",
+      search: "세션, 프로젝트 또는 호스트 검색",
+      noSessions: "검색과 일치하는 세션이 없습니다.",
+      untitledSession: "제목 없는 세션",
+      chatUnavailable: "이 클라이언트에서 세션 채팅을 열 수 없습니다.",
+      workspaceUnavailable: "이 호스트에서 대상 워크스페이스를 사용할 수 없습니다.",
+      openFailed: "세션을 스플릿으로 열 수 없습니다.",
+    },
+    ja: {
+      name: "スプリットビュー",
+      command: "セッションを分割ビューで開く",
+      chooseWorkspace: "分割先のワークスペースを選択",
+      noWorkspaces: "このホストに利用できるワークスペースがありません。",
+      chooseSession: "セッションを選択",
+      search: "セッション、プロジェクト、ホストを検索",
+      noSessions: "一致するセッションがありません。",
+      untitledSession: "無題のセッション",
+      chatUnavailable: "このクライアントではセッションのチャットを開けません。",
+      workspaceUnavailable: "このホストでは分割先のワークスペースを利用できません。",
+      openFailed: "セッションを分割ビューで開けませんでした。",
+    },
+  },
+});

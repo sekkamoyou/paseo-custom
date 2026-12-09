@@ -1,0 +1,479 @@
+import type { RpcInput } from "@getpaseo/plugin";
+import { execFile } from "node:child_process";
+import { constants as fsConstants } from "node:fs";
+import { access, readFile, readdir, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import type {
+  agentRenameRpc,
+  projectDeleteRpc,
+  projectIconRpc,
+  projectRenameRpc,
+} from "../shared/rpc";
+
+const execFileAsync = promisify(execFile);
+
+const MAX_ICON_BYTES = 512 * 1024;
+const MAX_HTML_BYTES = 256 * 1024;
+const MAX_BFS_DEPTH = 4;
+const MAX_BFS_DIRS = 300;
+
+const MIME_BY_EXT: Record<string, string> = {
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".webp": "image/webp",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+};
+
+const ICON_FILENAME_PRIORITY = [
+  "favicon.svg",
+  "favicon.png",
+  "apple-touch-icon.png",
+  "icon.svg",
+  "icon.png",
+  "app-icon.svg",
+  "app-icon.png",
+  "favicon.ico",
+  "icon.ico",
+  "favicon.webp",
+  "icon.webp",
+  "logo.svg",
+  "logo.png",
+] as const;
+
+const ICON_PRIORITY_MAP = new Map<string, number>(
+  ICON_FILENAME_PRIORITY.map((name, index) => [name, index]),
+);
+
+const HTML_ENTRY_PATHS = [
+  "index.html",
+  "public/index.html",
+  "web/index.html",
+  "client/index.html",
+  "frontend/index.html",
+  "src/index.html",
+  "app/index.html",
+];
+
+const MANIFEST_ENTRY_PATHS = [
+  "manifest.json",
+  "site.webmanifest",
+  "public/manifest.json",
+  "public/site.webmanifest",
+  "web/public/manifest.json",
+  "app.json",
+];
+
+const DIRECT_ICON_DIRS = [
+  "",
+  "public",
+  "static",
+  "assets",
+  "assets/images",
+  "app",
+  "src/app",
+  "src/assets",
+  "src/public",
+  "web/public",
+  "web/src/app",
+  "client/public",
+  "frontend/public",
+  "resources",
+  "build",
+];
+
+const IGNORED_DIRS = new Set([
+  "node_modules",
+  ".git",
+  ".next",
+  ".nuxt",
+  ".svelte-kit",
+  ".turbo",
+  "dist",
+  "out",
+  "target",
+  "vendor",
+  "__pycache__",
+  ".venv",
+  "data",
+  "tmp",
+  "temp",
+  "coverage",
+]);
+
+function isPathInsideRoot(rootPath: string, candidatePath: string): boolean {
+  const resolvedRoot = path.resolve(rootPath);
+  const resolvedCandidate = path.resolve(candidatePath);
+  return (
+    resolvedCandidate === resolvedRoot ||
+    resolvedCandidate.startsWith(`${resolvedRoot}${path.sep}`)
+  );
+}
+
+async function readIconAsDataUri(filePath: string): Promise<string | null> {
+  const ext = path.extname(filePath).toLowerCase();
+  const mime = MIME_BY_EXT[ext];
+  if (!mime) {
+    return null;
+  }
+  try {
+    const info = await stat(filePath);
+    if (!info.isFile() || info.size === 0 || info.size > MAX_ICON_BYTES) {
+      return null;
+    }
+    const bytes = await readFile(filePath);
+    return `data:${mime};base64,${bytes.toString("base64")}`;
+  } catch {
+    return null;
+  }
+}
+
+async function findCustomPaseoIcon(projectId: string): Promise<string | null> {
+  const paseoHome = process.env.PASEO_HOME || path.join(homedir(), ".paseo");
+  const customDirs = [
+    path.join(paseoHome, "projects", "icons"),
+    path.join(paseoHome, "project-icons"),
+  ];
+  for (const dir of customDirs) {
+    for (const ext of Object.keys(MIME_BY_EXT)) {
+      const candidate = path.join(dir, `${projectId}${ext}`);
+      const uri = await readIconAsDataUri(candidate);
+      if (uri) {
+        return uri;
+      }
+    }
+  }
+  return null;
+}
+
+function extractHtmlIconHrefs(html: string): string[] {
+  const hrefs: string[] = [];
+  const linkTags = html.match(/<link\b[^>]*>/gi) ?? [];
+  for (const tag of linkTags) {
+    const relMatch = tag.match(/\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const rel = (relMatch?.[1] ?? relMatch?.[2] ?? relMatch?.[3] ?? "").toLowerCase();
+    if (!rel.includes("icon")) {
+      continue;
+    }
+    const hrefMatch = tag.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const rawHref = (hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? "").trim();
+    if (
+      !rawHref ||
+      rawHref.startsWith("data:") ||
+      rawHref.startsWith("http://") ||
+      rawHref.startsWith("https://") ||
+      rawHref.startsWith("//")
+    ) {
+      continue;
+    }
+    const cleanHref = rawHref.split(/[?#]/)[0]?.trim() ?? "";
+    if (cleanHref) {
+      hrefs.push(cleanHref);
+    }
+  }
+  return hrefs;
+}
+
+async function resolveAssetHref(
+  rootPath: string,
+  baseDir: string,
+  href: string,
+): Promise<string | null> {
+  const stripped = href.replace(/^\/+/, "");
+  const candidateBases = href.startsWith("/")
+    ? [
+        baseDir,
+        path.join(baseDir, "public"),
+        path.join(baseDir, "static"),
+        path.join(rootPath, "public"),
+        path.join(rootPath, "static"),
+        rootPath,
+      ]
+    : [baseDir, path.join(baseDir, "public"), rootPath];
+
+  for (const dir of candidateBases) {
+    const candidate = path.resolve(dir, stripped);
+    if (!isPathInsideRoot(rootPath, candidate)) {
+      continue;
+    }
+    const uri = await readIconAsDataUri(candidate);
+    if (uri) {
+      return uri;
+    }
+  }
+  return null;
+}
+
+async function findIconFromHtmlOrManifest(rootPath: string): Promise<string | null> {
+  for (const relHtml of HTML_ENTRY_PATHS) {
+    const htmlPath = path.join(rootPath, relHtml);
+    try {
+      const info = await stat(htmlPath);
+      if (!info.isFile() || info.size === 0 || info.size > MAX_HTML_BYTES) {
+        continue;
+      }
+      const html = await readFile(htmlPath, "utf8");
+      const hrefs = extractHtmlIconHrefs(html);
+      const htmlDir = path.dirname(htmlPath);
+      for (const href of hrefs) {
+        const uri = await resolveAssetHref(rootPath, htmlDir, href);
+        if (uri) {
+          return uri;
+        }
+      }
+    } catch {
+      // HTML entry does not exist.
+    }
+  }
+
+  for (const relManifest of MANIFEST_ENTRY_PATHS) {
+    const manifestPath = path.join(rootPath, relManifest);
+    try {
+      const info = await stat(manifestPath);
+      if (!info.isFile() || info.size === 0 || info.size > MAX_HTML_BYTES) {
+        continue;
+      }
+      const parsed = JSON.parse(await readFile(manifestPath, "utf8")) as {
+        icons?: Array<{ src?: string }>;
+        expo?: { icon?: string };
+      };
+      const manifestDir = path.dirname(manifestPath);
+      const srcs: string[] = [];
+      if (typeof parsed.expo?.icon === "string") {
+        srcs.push(parsed.expo.icon);
+      }
+      if (Array.isArray(parsed.icons)) {
+        for (const entry of parsed.icons) {
+          if (typeof entry?.src === "string") {
+            srcs.push(entry.src);
+          }
+        }
+      }
+      for (const src of srcs) {
+        const uri = await resolveAssetHref(rootPath, manifestDir, src);
+        if (uri) {
+          return uri;
+        }
+      }
+    } catch {
+      // Manifest does not exist or is invalid JSON.
+    }
+  }
+
+  return null;
+}
+
+async function findIconInDirectory(dir: string): Promise<string | null> {
+  for (const filename of ICON_FILENAME_PRIORITY) {
+    const candidate = path.join(dir, filename);
+    const uri = await readIconAsDataUri(candidate);
+    if (uri) {
+      return uri;
+    }
+  }
+  return null;
+}
+
+async function findIconByBfs(rootPath: string): Promise<string | null> {
+  const queue: Array<{ dir: string; depth: number }> = [{ dir: rootPath, depth: 0 }];
+  let visitedDirs = 0;
+  let bestCandidate: { filePath: string; score: number } | null = null;
+
+  while (queue.length > 0 && visitedDirs < MAX_BFS_DIRS) {
+    const current = queue.shift();
+    if (!current) {
+      break;
+    }
+    visitedDirs += 1;
+
+    let entries;
+    try {
+      entries = await readdir(current.dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (entry.isFile()) {
+        const lower = entry.name.toLowerCase();
+        const priority = ICON_PRIORITY_MAP.get(lower);
+        if (priority !== undefined) {
+          // Lower score wins: prioritize exact icon filename and shallower depth.
+          const score = priority * 10 + current.depth;
+          if (!bestCandidate || score < bestCandidate.score) {
+            bestCandidate = {
+              filePath: path.join(current.dir, entry.name),
+              score,
+            };
+          }
+        }
+      } else if (
+        entry.isDirectory() &&
+        current.depth < MAX_BFS_DEPTH &&
+        !entry.name.startsWith(".") &&
+        !IGNORED_DIRS.has(entry.name)
+      ) {
+        queue.push({
+          dir: path.join(current.dir, entry.name),
+          depth: current.depth + 1,
+        });
+      }
+    }
+  }
+
+  if (!bestCandidate) {
+    return null;
+  }
+  return readIconAsDataUri(bestCandidate.filePath);
+}
+
+let cachedLocalServerId: string | null | undefined;
+
+async function getLocalServerId(): Promise<string | null> {
+  if (cachedLocalServerId !== undefined) {
+    return cachedLocalServerId;
+  }
+  const paseoHome = process.env.PASEO_HOME || path.join(homedir(), ".paseo");
+  try {
+    const raw = (await readFile(path.join(paseoHome, "server-id"), "utf8")).trim();
+    cachedLocalServerId = raw || null;
+  } catch {
+    cachedLocalServerId = null;
+  }
+  return cachedLocalServerId;
+}
+
+export async function getProjectIcon({
+  projectId,
+  rootPath,
+  hostId,
+}: RpcInput<typeof projectIconRpc>): Promise<{ dataUri: string | null }> {
+  const localServerId = await getLocalServerId();
+  if (hostId && localServerId && hostId !== localServerId) {
+    // Do not scan local filesystem paths for projects owned by a remote host.
+    return { dataUri: null };
+  }
+
+  const custom = await findCustomPaseoIcon(projectId);
+  if (custom) {
+    return { dataUri: custom };
+  }
+
+  const fromHtml = await findIconFromHtmlOrManifest(rootPath);
+  if (fromHtml) {
+    return { dataUri: fromHtml };
+  }
+
+  for (const relDir of DIRECT_ICON_DIRS) {
+    const dir = relDir ? path.join(rootPath, relDir) : rootPath;
+    const found = await findIconInDirectory(dir);
+    if (found) {
+      return { dataUri: found };
+    }
+  }
+
+  const bfsFound = await findIconByBfs(rootPath);
+  return { dataUri: bfsFound };
+}
+
+async function resolvePaseoBinary(): Promise<string> {
+  const candidates = [
+    process.env.PASEO_CLI_BIN,
+    "/opt/homebrew/bin/paseo",
+    "/Applications/Paseo.app/Contents/Resources/bin/paseo",
+    "/usr/local/bin/paseo",
+  ].filter((value): value is string => Boolean(value));
+
+  for (const candidate of candidates) {
+    try {
+      await access(candidate, fsConstants.X_OK);
+      return candidate;
+    } catch {
+      // Try next candidate.
+    }
+  }
+  return "paseo";
+}
+
+export async function renameProject({
+  projectId,
+  customName,
+  hostId,
+}: RpcInput<typeof projectRenameRpc>): Promise<{ ok: boolean; error: string | null }> {
+  const localServerId = await getLocalServerId();
+  if (hostId && localServerId && hostId !== localServerId) {
+    return {
+      ok: false,
+      error: "REMOTE_UNSUPPORTED",
+    };
+  }
+
+  const bin = await resolvePaseoBinary();
+  const trimmed = customName?.trim() ?? "";
+  const args = trimmed
+    ? ["project", "rename", projectId, trimmed]
+    : ["project", "rename", projectId, "--reset"];
+
+  try {
+    await execFileAsync(bin, args, { timeout: 10_000 });
+    return { ok: true, error: null };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Failed to rename project.";
+    return { ok: false, error: message };
+  }
+}
+
+export async function deleteProject({
+  projectId,
+  hostId,
+}: RpcInput<typeof projectDeleteRpc>): Promise<{ ok: boolean; error: string | null }> {
+  const localServerId = await getLocalServerId();
+  if (hostId && localServerId && hostId !== localServerId) {
+    return {
+      ok: false,
+      error: "REMOTE_UNSUPPORTED",
+    };
+  }
+
+  const bin = await resolvePaseoBinary();
+  try {
+    await execFileAsync(bin, ["project", "delete", projectId], { timeout: 15_000 });
+    return { ok: true, error: null };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Failed to remove project.";
+    return { ok: false, error: message };
+  }
+}
+
+export async function renameAgent({
+  agentId,
+  name,
+  hostId,
+}: RpcInput<typeof agentRenameRpc>): Promise<{ ok: boolean; error: string | null }> {
+  const localServerId = await getLocalServerId();
+  if (hostId && localServerId && hostId !== localServerId) {
+    return {
+      ok: false,
+      error: "REMOTE_UNSUPPORTED",
+    };
+  }
+
+  const trimmed = name.trim();
+  if (!trimmed) {
+    return { ok: false, error: "EMPTY_NAME" };
+  }
+
+  const bin = await resolvePaseoBinary();
+  try {
+    await execFileAsync(bin, ["agent", "update", agentId, "--name", trimmed], {
+      timeout: 10_000,
+    });
+    return { ok: true, error: null };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Failed to rename session.";
+    return { ok: false, error: message };
+  }
+}

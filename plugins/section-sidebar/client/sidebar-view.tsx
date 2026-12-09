@@ -1,0 +1,3463 @@
+import type {
+  PluginAgentSnapshot,
+  PluginProjectSnapshot,
+  PluginTheme,
+  PluginWorkspaceSnapshot,
+  WorkspaceIndicator,
+} from "@getpaseo/plugin";
+import type {
+  AgentRef,
+  PluginHostSummary,
+  PluginSidebarViewProps,
+  ProjectRef,
+  WorkspaceRef,
+} from "@getpaseo/plugin/client";
+import {
+  useAgent,
+  useAgents,
+  useHosts,
+  useProject,
+  useProjects,
+  useRpc,
+  useTranslation,
+  useWorkspace,
+  useWorkspaces,
+} from "@getpaseo/plugin/client";
+import { Icon, ProviderIcon, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type PointerEvent,
+  Pressable,
+  StyleSheet,
+  Text,
+  type TextProps,
+  View,
+} from "react-native";
+import {
+  type CategorySection,
+  type CategorySettingsValues,
+  UNASSIGNED_SECTION_ID,
+  applySavedOrder,
+  applySavedWorkspaceOrder,
+  getSectionColorHex,
+  insertKeyRelative,
+  reorderKeys,
+  resolveProjectSection,
+} from "../shared/categories";
+import { projectDeleteRpc } from "../shared/rpc";
+import { AssignProjectModal } from "./assign-modal";
+import { messages } from "./i18n";
+import { ProjectIcon } from "./project-icon";
+import {
+  AgentActionsModal,
+  ProjectRenameModal,
+  WorkspaceActionsModal,
+} from "./rename-modal";
+import { SectionModal } from "./section-modal";
+import { useSplitBridge } from "./split-bridge";
+import { useCategorySettings, useSidebarCollapseState } from "./use-category-settings";
+
+function SidebarText({ style, ...props }: TextProps) {
+  return <Text selectable={false} style={[styles.noSelect, style]} {...props} />;
+}
+
+function contextMenuProps(onOpenMenu?: () => void): Record<string, unknown> {
+  if (!onOpenMenu) {
+    return {};
+  }
+  return {
+    onContextMenu: (event: {
+      preventDefault?: () => void;
+      stopPropagation?: () => void;
+    }) => {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      onOpenMenu();
+    },
+  };
+}
+
+type DropPosition = "before" | "after";
+
+interface WorkspaceDragState {
+  projectKey: string;
+  draggingKey: string;
+  targetKey: string;
+  position: DropPosition;
+}
+
+function getPointerClientY(event: PointerEvent): number {
+  const native = event.nativeEvent as unknown as {
+    clientY?: number;
+    pageY?: number;
+  };
+  return native.clientY ?? native.pageY ?? 0;
+}
+
+function getPointerButton(event: PointerEvent): number {
+  const native = event.nativeEvent as unknown as { button?: number };
+  return typeof native.button === "number" ? native.button : 0;
+}
+
+function getDropHalf(event: PointerEvent, fallbackHeight: number): DropPosition {
+  const native = event.nativeEvent as unknown as {
+    clientY?: number;
+    offsetY?: number;
+    locationY?: number;
+  };
+  const currentTarget = event.currentTarget as unknown as {
+    getBoundingClientRect?: () => { top: number; height: number };
+  };
+  if (
+    typeof native.clientY === "number" &&
+    typeof currentTarget?.getBoundingClientRect === "function"
+  ) {
+    const rect = currentTarget.getBoundingClientRect();
+    if (rect.height > 0) {
+      return native.clientY - rect.top < rect.height / 2 ? "before" : "after";
+    }
+  }
+  const localY = native.offsetY ?? native.locationY ?? 0;
+  return localY < Math.max(1, fallbackHeight) / 2 ? "before" : "after";
+}
+
+function setDocumentGrabbingCursor(active: boolean) {
+  const doc = (globalThis as { document?: { body?: { style?: { cursor?: string } } } })
+    .document;
+  if (doc?.body?.style) {
+    doc.body.style.cursor = active ? "grabbing" : "";
+  }
+}
+
+interface WorkspaceDragController {
+  dragState: WorkspaceDragState | null;
+  startPointerDown(
+    projectKey: string,
+    workspaceKey: string,
+    orderedKeys: readonly string[],
+    event: PointerEvent,
+  ): void;
+  updateHoverTarget(
+    projectKey: string,
+    targetKey: string,
+    position: DropPosition,
+  ): void;
+  shouldSuppressClick(): boolean;
+}
+
+function useWorkspaceDragController(
+  onCommitOrder: (projectKey: string, nextKeys: string[]) => void,
+): WorkspaceDragController {
+  const [dragState, setDragState] = useState<WorkspaceDragState | null>(null);
+  const dragStateRef = useRef<WorkspaceDragState | null>(null);
+  const pendingRef = useRef<{
+    projectKey: string;
+    workspaceKey: string;
+    orderedKeys: readonly string[];
+    startY: number;
+  } | null>(null);
+  const suppressClickUntilRef = useRef(0);
+  const onCommitOrderRef = useRef(onCommitOrder);
+  onCommitOrderRef.current = onCommitOrder;
+
+  const cleanupListenersRef = useRef<(() => void) | null>(null);
+
+  const finishDrag = useCallback((commit: boolean) => {
+    cleanupListenersRef.current?.();
+    cleanupListenersRef.current = null;
+    setDocumentGrabbingCursor(false);
+
+    const activeDrag = dragStateRef.current;
+    const pending = pendingRef.current;
+    pendingRef.current = null;
+    dragStateRef.current = null;
+    setDragState(null);
+
+    if (activeDrag) {
+      suppressClickUntilRef.current = Date.now() + 220;
+      if (
+        commit &&
+        pending &&
+        activeDrag.targetKey !== activeDrag.draggingKey
+      ) {
+        const nextKeys = reorderKeys(
+          pending.orderedKeys,
+          activeDrag.draggingKey,
+          activeDrag.targetKey,
+          activeDrag.position,
+        );
+        const changed = nextKeys.some((key, index) => key !== pending.orderedKeys[index]);
+        if (changed) {
+          onCommitOrderRef.current(activeDrag.projectKey, nextKeys);
+        }
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cleanupListenersRef.current?.();
+      setDocumentGrabbingCursor(false);
+    };
+  }, []);
+
+  const startPointerDown = useCallback(
+    (
+      projectKey: string,
+      workspaceKey: string,
+      orderedKeys: readonly string[],
+      event: PointerEvent,
+    ) => {
+      if (orderedKeys.length <= 1 || getPointerButton(event) !== 0) {
+        return;
+      }
+
+      const win = globalThis as unknown as {
+        addEventListener?: (
+          type: string,
+          listener: (e: { clientY?: number }) => void,
+        ) => void;
+        removeEventListener?: (
+          type: string,
+          listener: (e: { clientY?: number }) => void,
+        ) => void;
+      };
+      if (typeof win.addEventListener !== "function") {
+        return;
+      }
+
+      cleanupListenersRef.current?.();
+
+      const startY = getPointerClientY(event);
+      pendingRef.current = { projectKey, workspaceKey, orderedKeys, startY };
+
+      const handleMove = (moveEvent: { clientY?: number }) => {
+        const pending = pendingRef.current;
+        if (!pending || dragStateRef.current) {
+          return;
+        }
+        const currentY = moveEvent.clientY ?? pending.startY;
+        if (Math.abs(currentY - pending.startY) >= 6) {
+          const started: WorkspaceDragState = {
+            projectKey: pending.projectKey,
+            draggingKey: pending.workspaceKey,
+            targetKey: pending.workspaceKey,
+            position: "before",
+          };
+          dragStateRef.current = started;
+          setDragState(started);
+          setDocumentGrabbingCursor(true);
+        }
+      };
+
+      const handleUp = () => finishDrag(true);
+      const handleCancel = () => finishDrag(false);
+
+      win.addEventListener("pointermove", handleMove);
+      win.addEventListener("pointerup", handleUp);
+      win.addEventListener("pointercancel", handleCancel);
+
+      cleanupListenersRef.current = () => {
+        win.removeEventListener?.("pointermove", handleMove);
+        win.removeEventListener?.("pointerup", handleUp);
+        win.removeEventListener?.("pointercancel", handleCancel);
+      };
+    },
+    [finishDrag],
+  );
+
+  const updateHoverTarget = useCallback(
+    (projectKey: string, targetKey: string, position: DropPosition) => {
+      const current = dragStateRef.current;
+      if (!current || current.projectKey !== projectKey) {
+        return;
+      }
+      if (current.targetKey === targetKey && current.position === position) {
+        return;
+      }
+      const next: WorkspaceDragState = {
+        ...current,
+        targetKey,
+        position,
+      };
+      dragStateRef.current = next;
+      setDragState(next);
+    },
+    [],
+  );
+
+  const shouldSuppressClick = useCallback(
+    () => Date.now() < suppressClickUntilRef.current,
+    [],
+  );
+
+  return useMemo(
+    () => ({
+      dragState,
+      startPointerDown,
+      updateHoverTarget,
+      shouldSuppressClick,
+    }),
+    [dragState, startPointerDown, updateHoverTarget, shouldSuppressClick],
+  );
+}
+
+interface ProjectDragState {
+  fromSectionId: string;
+  draggingKey: string;
+  draggingProjectId: string;
+  targetSectionId: string;
+  targetProjectKey: string | null;
+  position: DropPosition;
+}
+
+interface ProjectDragController {
+  dragState: ProjectDragState | null;
+  startPointerDown(
+    fromSectionId: string,
+    projectKey: string,
+    projectId: string,
+    event: PointerEvent,
+  ): void;
+  updateHoverProject(
+    sectionId: string,
+    targetProjectKey: string,
+    position: DropPosition,
+  ): void;
+  updateHoverSection(sectionId: string): void;
+  shouldSuppressClick(): boolean;
+}
+
+function useProjectDragController(
+  onCommit: (input: {
+    fromSectionId: string;
+    toSectionId: string;
+    projectKey: string;
+    projectId: string;
+    targetProjectKey: string | null;
+    position: DropPosition;
+  }) => void,
+): ProjectDragController {
+  const [dragState, setDragState] = useState<ProjectDragState | null>(null);
+  const dragStateRef = useRef<ProjectDragState | null>(null);
+  const pendingRef = useRef<{
+    fromSectionId: string;
+    projectKey: string;
+    projectId: string;
+    startY: number;
+  } | null>(null);
+  const suppressClickUntilRef = useRef(0);
+  const onCommitRef = useRef(onCommit);
+  onCommitRef.current = onCommit;
+  const cleanupListenersRef = useRef<(() => void) | null>(null);
+
+  const finishDrag = useCallback((commit: boolean) => {
+    cleanupListenersRef.current?.();
+    cleanupListenersRef.current = null;
+    setDocumentGrabbingCursor(false);
+
+    const activeDrag = dragStateRef.current;
+    pendingRef.current = null;
+    dragStateRef.current = null;
+    setDragState(null);
+
+    if (activeDrag) {
+      suppressClickUntilRef.current = Date.now() + 220;
+      const isNoOp =
+        activeDrag.fromSectionId === activeDrag.targetSectionId &&
+        (activeDrag.targetProjectKey === null ||
+          activeDrag.targetProjectKey === activeDrag.draggingKey);
+      if (commit && !isNoOp) {
+        onCommitRef.current({
+          fromSectionId: activeDrag.fromSectionId,
+          toSectionId: activeDrag.targetSectionId,
+          projectKey: activeDrag.draggingKey,
+          projectId: activeDrag.draggingProjectId,
+          targetProjectKey: activeDrag.targetProjectKey,
+          position: activeDrag.position,
+        });
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cleanupListenersRef.current?.();
+      setDocumentGrabbingCursor(false);
+    };
+  }, []);
+
+  const startPointerDown = useCallback(
+    (
+      fromSectionId: string,
+      projectKey: string,
+      projectId: string,
+      event: PointerEvent,
+    ) => {
+      if (getPointerButton(event) !== 0) {
+        return;
+      }
+
+      const win = globalThis as unknown as {
+        addEventListener?: (
+          type: string,
+          listener: (e: { clientY?: number }) => void,
+        ) => void;
+        removeEventListener?: (
+          type: string,
+          listener: (e: { clientY?: number }) => void,
+        ) => void;
+      };
+      if (typeof win.addEventListener !== "function") {
+        return;
+      }
+
+      cleanupListenersRef.current?.();
+
+      const startY = getPointerClientY(event);
+      pendingRef.current = { fromSectionId, projectKey, projectId, startY };
+
+      const handleMove = (moveEvent: { clientY?: number }) => {
+        const pending = pendingRef.current;
+        if (!pending || dragStateRef.current) {
+          return;
+        }
+        const currentY = moveEvent.clientY ?? pending.startY;
+        if (Math.abs(currentY - pending.startY) >= 6) {
+          const started: ProjectDragState = {
+            fromSectionId: pending.fromSectionId,
+            draggingKey: pending.projectKey,
+            draggingProjectId: pending.projectId,
+            targetSectionId: pending.fromSectionId,
+            targetProjectKey: pending.projectKey,
+            position: "before",
+          };
+          dragStateRef.current = started;
+          setDragState(started);
+          setDocumentGrabbingCursor(true);
+        }
+      };
+
+      const handleUp = () => finishDrag(true);
+      const handleCancel = () => finishDrag(false);
+
+      win.addEventListener("pointermove", handleMove);
+      win.addEventListener("pointerup", handleUp);
+      win.addEventListener("pointercancel", handleCancel);
+
+      cleanupListenersRef.current = () => {
+        win.removeEventListener?.("pointermove", handleMove);
+        win.removeEventListener?.("pointerup", handleUp);
+        win.removeEventListener?.("pointercancel", handleCancel);
+      };
+    },
+    [finishDrag],
+  );
+
+  const updateHoverProject = useCallback(
+    (sectionId: string, targetProjectKey: string, position: DropPosition) => {
+      const current = dragStateRef.current;
+      if (!current) {
+        return;
+      }
+      if (
+        current.targetSectionId === sectionId &&
+        current.targetProjectKey === targetProjectKey &&
+        current.position === position
+      ) {
+        return;
+      }
+      const next: ProjectDragState = {
+        ...current,
+        targetSectionId: sectionId,
+        targetProjectKey,
+        position,
+      };
+      dragStateRef.current = next;
+      setDragState(next);
+    },
+    [],
+  );
+
+  const updateHoverSection = useCallback((sectionId: string) => {
+    const current = dragStateRef.current;
+    if (!current) {
+      return;
+    }
+    if (
+      current.targetSectionId === sectionId &&
+      current.targetProjectKey === null
+    ) {
+      return;
+    }
+    const next: ProjectDragState = {
+      ...current,
+      targetSectionId: sectionId,
+      targetProjectKey: null,
+      position: "after",
+    };
+    dragStateRef.current = next;
+    setDragState(next);
+  }, []);
+
+  const shouldSuppressClick = useCallback(
+    () => Date.now() < suppressClickUntilRef.current,
+    [],
+  );
+
+  return useMemo(
+    () => ({
+      dragState,
+      startPointerDown,
+      updateHoverProject,
+      updateHoverSection,
+      shouldSuppressClick,
+    }),
+    [
+      dragState,
+      startPointerDown,
+      updateHoverProject,
+      updateHoverSection,
+      shouldSuppressClick,
+    ],
+  );
+}
+
+const INDICATOR_PRIORITY: Record<WorkspaceIndicator, number> = {
+  needs_input: 0,
+  failed: 1,
+  running: 2,
+  attention: 3,
+  done: 4,
+};
+
+const AGENT_STATUS_PRIORITY: Record<PluginAgentSnapshot["status"], number> = {
+  running: 0,
+  initializing: 1,
+  error: 2,
+  idle: 3,
+  closed: 4,
+};
+
+function compareWorkspaces(a: PluginWorkspaceSnapshot, b: PluginWorkspaceSnapshot): number {
+  if (Boolean(a.pinnedAt) !== Boolean(b.pinnedAt)) {
+    return a.pinnedAt ? -1 : 1;
+  }
+  const priorityDiff = INDICATOR_PRIORITY[a.indicator] - INDICATOR_PRIORITY[b.indicator];
+  if (priorityDiff !== 0) {
+    return priorityDiff;
+  }
+  const aTime = a.lastPromptAt ?? a.createdAt ?? "";
+  const bTime = b.lastPromptAt ?? b.createdAt ?? "";
+  if (aTime !== bTime) {
+    return bTime.localeCompare(aTime);
+  }
+  return (a.title ?? a.name).localeCompare(b.title ?? b.name);
+}
+
+function compareAgents(a: PluginAgentSnapshot, b: PluginAgentSnapshot): number {
+  if (a.requiresAttention !== b.requiresAttention) {
+    return a.requiresAttention ? -1 : 1;
+  }
+  const statusDiff = AGENT_STATUS_PRIORITY[a.status] - AGENT_STATUS_PRIORITY[b.status];
+  if (statusDiff !== 0) {
+    return statusDiff;
+  }
+  return b.lastActivityAt.localeCompare(a.lastActivityAt);
+}
+
+function getIndicatorColor(indicator: WorkspaceIndicator, theme: PluginTheme): string {
+  switch (indicator) {
+    case "needs_input":
+    case "attention":
+      return theme.colors.statusWarning;
+    case "failed":
+      return theme.colors.statusDanger;
+    case "running":
+      return theme.colors.accent;
+    case "done":
+      return theme.colors.statusSuccess;
+  }
+}
+
+function getHostStatusColor(status: PluginHostSummary["status"], theme: PluginTheme): string {
+  switch (status) {
+    case "online":
+      return theme.colors.statusSuccess;
+    case "connecting":
+      return theme.colors.statusWarning;
+    case "error":
+      return theme.colors.statusDanger;
+    case "offline":
+    case "idle":
+      return theme.colors.foregroundMuted;
+  }
+}
+
+type TranslateFn = ReturnType<typeof useTranslation<typeof messages.resources.en>>["t"];
+
+function getHostStatusText(
+  status: PluginHostSummary["status"],
+  t: TranslateFn,
+): string {
+  switch (status) {
+    case "online":
+      return t("hostStatus.online");
+    case "connecting":
+      return t("hostStatus.connecting");
+    case "error":
+      return t("hostStatus.error");
+    case "offline":
+      return t("hostStatus.offline");
+    case "idle":
+      return t("hostStatus.idle");
+  }
+}
+
+function formatRelativeTime(iso: string | null, t: TranslateFn): string | null {
+  if (!iso) {
+    return null;
+  }
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) {
+    return null;
+  }
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) {
+    return t("time.justNow");
+  }
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) {
+    return t("time.minutes", { count: diffMin });
+  }
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) {
+    return t("time.hours", { count: diffHour });
+  }
+  const diffDay = Math.floor(diffHour / 24);
+  if (diffDay < 30) {
+    return t("time.days", { count: diffDay });
+  }
+  const diffMonth = Math.floor(diffDay / 30);
+  return t("time.months", { count: diffMonth });
+}
+
+function WorkspaceLeadingIcon({
+  workspace,
+  primaryAgentRef,
+  theme,
+}: {
+  workspace: PluginWorkspaceSnapshot;
+  primaryAgentRef: AgentRef | null;
+  theme: PluginTheme;
+}) {
+  const primaryAgent = useAgent(primaryAgentRef ?? workspace.ref.key);
+  const agent = primaryAgentRef ? primaryAgent : null;
+  const indicatorColor = getIndicatorColor(workspace.indicator, theme);
+
+  if (agent) {
+    return (
+      <View style={styles.leadingIconSlot}>
+        <ProviderIcon
+          provider={agent.provider}
+          hostId={agent.hostId}
+          size={14}
+          color={theme.colors.foregroundMuted}
+        />
+        {workspace.indicator !== "done" ? (
+          <View
+            style={[
+              styles.statusOverlayDot,
+              {
+                backgroundColor: indicatorColor,
+                borderColor: theme.colors.surface0,
+              },
+            ]}
+          />
+        ) : null}
+      </View>
+    );
+  }
+
+  switch (workspace.indicator) {
+    case "needs_input":
+      return (
+        <View style={styles.leadingIconSlot}>
+          <Icon name="CircleAlert" size={14} color={theme.colors.statusWarning} />
+        </View>
+      );
+    case "failed":
+      return (
+        <View style={styles.leadingIconSlot}>
+          <Icon name="CircleX" size={14} color={theme.colors.statusDanger} />
+        </View>
+      );
+    case "running":
+      return (
+        <View style={styles.leadingIconSlot}>
+          <Icon name="Loader" size={14} color={theme.colors.accent} />
+        </View>
+      );
+    case "attention":
+      return (
+        <View style={styles.leadingIconSlot}>
+          <Icon name="CircleDot" size={14} color={theme.colors.statusWarning} />
+        </View>
+      );
+    case "done":
+      return (
+        <View style={styles.leadingIconSlot}>
+          <Icon
+            name={workspace.kind === "worktree" ? "GitBranch" : "Terminal"}
+            size={13}
+            color={theme.colors.foregroundMuted}
+          />
+        </View>
+      );
+  }
+}
+
+type OpenWorkspaceInSplit = (workspace: PluginWorkspaceSnapshot, agent: AgentRef) => boolean;
+
+function SplitRowButton({ theme, highlighted, onPress }: {
+  theme: PluginTheme;
+  highlighted: boolean;
+  onPress(): void;
+}) {
+  const { t } = useTranslation(messages);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={t("sidebar.openInSplit")}
+      hitSlop={4}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.rowActionBtn,
+        {
+          opacity: highlighted ? 1 : 0.35,
+          backgroundColor: pressed ? theme.colors.surface2 : "transparent",
+        },
+      ]}
+    >
+      <Icon name="Columns2" size={14} color={theme.colors.foregroundMuted} />
+    </Pressable>
+  );
+}
+
+interface WorkspaceRowItemProps {
+  projectKey: string;
+  workspaceRef: WorkspaceRef;
+  orderedWorkspaceKeys: readonly string[];
+  agentRefs: readonly AgentRef[];
+  theme: PluginTheme;
+  compact: boolean;
+  isActive: boolean;
+  hostLabel?: string | null;
+  drag: WorkspaceDragController;
+  onPress(ref: WorkspaceRef): void;
+  onEdit(workspace: PluginWorkspaceSnapshot): void;
+  onOpenInSplit?: OpenWorkspaceInSplit;
+}
+
+function WorkspaceRowItem({
+  projectKey,
+  workspaceRef,
+  orderedWorkspaceKeys,
+  agentRefs,
+  theme,
+  compact,
+  isActive,
+  hostLabel,
+  drag,
+  onPress,
+  onEdit,
+  onOpenInSplit,
+}: WorkspaceRowItemProps) {
+  const { t } = useTranslation(messages);
+  const workspace = useWorkspace(workspaceRef);
+  const [hovered, setHovered] = useState(false);
+  const rowHeightRef = useRef(36);
+
+  if (!workspace) {
+    return null;
+  }
+
+  const label = workspace.title?.trim() || workspace.name;
+  const indicatorColor = getIndicatorColor(workspace.indicator, theme);
+  const showBranch =
+    Boolean(workspace.branch) &&
+    workspace.branch !== label &&
+    workspace.kind === "worktree";
+  const hasDiff =
+    workspace.diffStat !== null &&
+    (workspace.diffStat.additions > 0 || workspace.diffStat.deletions > 0);
+  const relTime = formatRelativeTime(workspace.lastPromptAt ?? workspace.createdAt, t);
+  const showActions = compact || hovered;
+  const isHighlighted = isActive || hovered;
+  const primaryAgentRef = agentRefs[0];
+  const hasMultipleAgents = agentRefs.length > 1;
+
+  const isDraggingSelf =
+    drag.dragState?.projectKey === projectKey &&
+    drag.dragState.draggingKey === workspace.ref.key;
+  const isDropTarget =
+    drag.dragState?.projectKey === projectKey &&
+    drag.dragState.targetKey === workspace.ref.key &&
+    drag.dragState.draggingKey !== workspace.ref.key;
+  const dropBefore = isDropTarget && drag.dragState?.position === "before";
+  const dropAfter = isDropTarget && drag.dragState?.position === "after";
+
+  const handleDragPointerOver = (event: PointerEvent) => {
+    if (
+      drag.dragState &&
+      drag.dragState.projectKey === projectKey &&
+      drag.dragState.draggingKey !== workspace.ref.key
+    ) {
+      drag.updateHoverTarget(
+        projectKey,
+        workspace.ref.key,
+        getDropHalf(event, rowHeightRef.current),
+      );
+    }
+  };
+
+  return (
+    <View
+      {...contextMenuProps(() => onEdit(workspace))}
+      onLayout={(event) => {
+        rowHeightRef.current = event.nativeEvent.layout.height;
+      }}
+      onPointerDown={(event) => {
+        drag.startPointerDown(
+          projectKey,
+          workspace.ref.key,
+          orderedWorkspaceKeys,
+          event,
+        );
+      }}
+      onPointerEnter={(event) => {
+        setHovered(true);
+        handleDragPointerOver(event);
+      }}
+      onPointerMove={handleDragPointerOver}
+      onPointerLeave={() => setHovered(false)}
+      style={[
+        styles.workspaceRowOuter,
+        {
+          opacity: isDraggingSelf ? 0.38 : 1,
+          backgroundColor: isActive
+            ? theme.colors.surface2
+            : hovered && !drag.dragState
+              ? theme.colors.surface1
+              : "transparent",
+        },
+      ]}
+    >
+      {dropBefore ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.dropIndicatorTop,
+            { backgroundColor: theme.colors.accent },
+          ]}
+        />
+      ) : null}
+      {dropAfter ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.dropIndicatorBottom,
+            { backgroundColor: theme.colors.accent },
+          ]}
+        />
+      ) : null}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        onPress={() => {
+          if (drag.shouldSuppressClick()) {
+            return;
+          }
+          onPress(workspace.ref);
+        }}
+        onLongPress={() => {
+          if (drag.dragState) {
+            return;
+          }
+          onEdit(workspace);
+        }}
+        style={({ pressed }) => [
+          styles.workspaceMainPress,
+          { opacity: pressed && !drag.dragState ? 0.75 : 1 },
+        ]}
+      >
+        <WorkspaceLeadingIcon
+          workspace={workspace}
+          primaryAgentRef={primaryAgentRef ?? null}
+          theme={theme}
+        />
+
+        <View style={styles.workspaceContent}>
+          <View style={styles.workspaceTitleRow}>
+            <SidebarText
+              numberOfLines={1}
+              style={[
+                styles.workspaceTitle,
+                {
+                  color: theme.colors.foreground,
+                  fontWeight: isActive ? "600" : "400",
+                },
+              ]}
+            >
+              {label}
+            </SidebarText>
+          </View>
+
+          {showBranch ||
+          hasDiff ||
+          workspace.indicatorLabel ||
+          hostLabel ||
+          hasMultipleAgents ? (
+            <View style={styles.workspaceMetaRow}>
+              {workspace.indicatorLabel ? (
+                <SidebarText numberOfLines={1} style={[styles.metaText, { color: indicatorColor }]}>
+                  {workspace.indicatorLabel}
+                </SidebarText>
+              ) : null}
+              {hasMultipleAgents ? (
+                <View style={[styles.agentCountPill, { backgroundColor: theme.colors.surface2 }]}>
+                  <SidebarText style={[styles.agentCountText, { color: theme.colors.foregroundMuted }]}>
+                    {agentRefs.length}
+                  </SidebarText>
+                </View>
+              ) : null}
+              {showBranch ? (
+                <View style={styles.branchRow}>
+                  <Icon name="GitBranch" size={10} color={theme.colors.foregroundMuted} />
+                  <SidebarText
+                    numberOfLines={1}
+                    style={[styles.metaText, { color: theme.colors.foregroundMuted }]}
+                  >
+                    {workspace.branch}
+                  </SidebarText>
+                </View>
+              ) : null}
+              {hasDiff && workspace.diffStat ? (
+                <View style={styles.diffRow}>
+                  {workspace.diffStat.additions > 0 ? (
+                    <SidebarText style={[styles.diffText, { color: theme.colors.statusSuccess }]}>
+                      +{workspace.diffStat.additions}
+                    </SidebarText>
+                  ) : null}
+                  {workspace.diffStat.deletions > 0 ? (
+                    <SidebarText style={[styles.diffText, { color: theme.colors.statusDanger }]}>
+                      -{workspace.diffStat.deletions}
+                    </SidebarText>
+                  ) : null}
+                </View>
+              ) : null}
+              {hostLabel ? (
+                <View style={styles.inlineHostRow}>
+                  <Icon name="Server" size={9} color={theme.colors.foregroundMuted} />
+                  <SidebarText
+                    numberOfLines={1}
+                    style={[styles.metaText, { color: theme.colors.foregroundMuted }]}
+                  >
+                    {hostLabel}
+                  </SidebarText>
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+      </Pressable>
+
+      <View
+        onPointerDown={(event) => {
+          event.stopPropagation?.();
+        }}
+        style={styles.workspaceTrailing}
+      >
+        {!showActions ? (
+          <View style={styles.trailingMeta}>
+            {workspace.pinnedAt ? (
+              <Icon name="Pin" size={10} color={theme.colors.foregroundMuted} />
+            ) : null}
+            {relTime ? (
+              <SidebarText style={[styles.timeText, { color: theme.colors.foregroundMuted }]}>
+                {relTime}
+              </SidebarText>
+            ) : null}
+          </View>
+        ) : null}
+        {onOpenInSplit && !isActive && primaryAgentRef ? (
+          <SplitRowButton
+            theme={theme}
+            highlighted={showActions}
+            onPress={() => onOpenInSplit(workspace, primaryAgentRef)}
+          />
+        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("sidebar.editWorkspaceLabel", { label })}
+          hitSlop={4}
+          onPress={() => onEdit(workspace)}
+          style={({ pressed }) => [
+            styles.rowActionBtn,
+            {
+              opacity: isHighlighted || compact ? 1 : 0.35,
+              backgroundColor: pressed ? theme.colors.surface2 : "transparent",
+            },
+          ]}
+        >
+          <Icon name="MoreHorizontal" size={14} color={theme.colors.foregroundMuted} />
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+interface StandaloneAgentRowProps {
+  agentRef: AgentRef;
+  theme: PluginTheme;
+  compact: boolean;
+  isActive: boolean;
+  hostLabel?: string | null;
+  onPress(ref: AgentRef): void;
+  onEdit(agent: PluginAgentSnapshot): void;
+  onOpenInSplit?(agent: PluginAgentSnapshot): boolean;
+}
+
+function StandaloneAgentRow({
+  agentRef,
+  theme,
+  compact,
+  isActive,
+  hostLabel,
+  onPress,
+  onEdit,
+  onOpenInSplit,
+}: StandaloneAgentRowProps) {
+  const { t } = useTranslation(messages);
+  const agent = useAgent(agentRef);
+  const [hovered, setHovered] = useState(false);
+
+  if (!agent) {
+    return null;
+  }
+
+  const label = agent.title?.trim() || agent.cwd.split("/").pop() || agent.id;
+  const relTime = formatRelativeTime(agent.lastActivityAt, t);
+  const dotColor =
+    agent.status === "running" || agent.status === "initializing"
+      ? theme.colors.accent
+      : agent.status === "error"
+        ? theme.colors.statusDanger
+        : agent.requiresAttention
+          ? theme.colors.statusWarning
+          : null;
+  const showActions = compact || hovered;
+
+  return (
+    <View
+      {...contextMenuProps(() => onEdit(agent))}
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
+      style={[
+        styles.workspaceRowOuter,
+        {
+          backgroundColor: isActive
+            ? theme.colors.surface2
+            : hovered
+              ? theme.colors.surface1
+              : "transparent",
+        },
+      ]}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        onPress={() => onPress(agent.ref)}
+        onLongPress={() => onEdit(agent)}
+        style={({ pressed }) => [
+          styles.workspaceMainPress,
+          { opacity: pressed ? 0.75 : 1 },
+        ]}
+      >
+        <View style={styles.leadingIconSlot}>
+          <ProviderIcon
+            provider={agent.provider}
+            hostId={agent.hostId}
+            size={14}
+            color={theme.colors.foregroundMuted}
+          />
+          {dotColor ? (
+            <View
+              style={[
+                styles.statusOverlayDot,
+                { backgroundColor: dotColor, borderColor: theme.colors.surface0 },
+              ]}
+            />
+          ) : null}
+        </View>
+        <View style={styles.workspaceContent}>
+          <SidebarText
+            numberOfLines={1}
+            style={[
+              styles.workspaceTitle,
+              {
+                color: theme.colors.foreground,
+                fontWeight: isActive ? "600" : "400",
+              },
+            ]}
+          >
+            {label}
+          </SidebarText>
+          {hostLabel ? (
+            <View style={styles.inlineHostRow}>
+              <Icon name="Server" size={9} color={theme.colors.foregroundMuted} />
+              <SidebarText style={[styles.metaText, { color: theme.colors.foregroundMuted }]}>
+                {hostLabel}
+              </SidebarText>
+            </View>
+          ) : null}
+        </View>
+      </Pressable>
+
+      <View
+        onPointerDown={(event) => {
+          event.stopPropagation?.();
+        }}
+        style={styles.workspaceTrailing}
+      >
+        {!showActions && relTime ? (
+          <SidebarText style={[styles.timeText, { color: theme.colors.foregroundMuted }]}>
+            {relTime}
+          </SidebarText>
+        ) : null}
+        {onOpenInSplit ? (
+          <SplitRowButton
+            theme={theme}
+            highlighted={showActions}
+            onPress={() => onOpenInSplit(agent)}
+          />
+        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("sidebar.editSessionLabel", { label })}
+          hitSlop={4}
+          onPress={() => onEdit(agent)}
+          style={({ pressed }) => [
+            styles.rowActionBtn,
+            {
+              opacity: isActive || showActions ? 1 : 0.35,
+              backgroundColor: pressed ? theme.colors.surface2 : "transparent",
+            },
+          ]}
+        >
+          <Icon name="MoreHorizontal" size={14} color={theme.colors.foregroundMuted} />
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+interface ProjectGroupItemProps {
+  sectionId: string;
+  projectRef: ProjectRef;
+  workspaceRefs: readonly WorkspaceRef[];
+  savedWorkspaceOrder?: readonly string[];
+  agentsByWorkspaceKey: ReadonlyMap<string, readonly AgentRef[]>;
+  settings: CategorySettingsValues;
+  theme: PluginTheme;
+  compact: boolean;
+  collapsed: boolean;
+  activeWorkspaceKey: string | null;
+  remoteHostLabel: string | null;
+  accentColor: string;
+  showTopDivider: boolean;
+  drag: WorkspaceDragController;
+  projectDrag: ProjectDragController;
+  onToggleCollapse(projectKey: string): void;
+  onOpenWorkspace(ref: WorkspaceRef): void;
+  onEditWorkspace(workspace: PluginWorkspaceSnapshot): void;
+  onOpenWorkspaceInSplit?: OpenWorkspaceInSplit;
+  onOpenProject(ref: ProjectRef): void;
+  onManageProject(project: PluginProjectSnapshot): void;
+}
+
+function ProjectGroupItem({
+  sectionId,
+  projectRef,
+  workspaceRefs,
+  savedWorkspaceOrder,
+  agentsByWorkspaceKey,
+  settings,
+  theme,
+  compact,
+  collapsed,
+  activeWorkspaceKey,
+  remoteHostLabel,
+  accentColor,
+  showTopDivider,
+  drag,
+  projectDrag,
+  onToggleCollapse,
+  onOpenWorkspace,
+  onEditWorkspace,
+  onOpenWorkspaceInSplit,
+  onOpenProject,
+  onManageProject,
+}: ProjectGroupItemProps) {
+  const { t } = useTranslation(messages);
+  const project = useProject(projectRef);
+  const [hovered, setHovered] = useState(false);
+  const blockHeightRef = useRef(44);
+
+  const orderedWorkspaceRefs = useMemo(
+    () => applySavedWorkspaceOrder(workspaceRefs, savedWorkspaceOrder),
+    [workspaceRefs, savedWorkspaceOrder],
+  );
+  const orderedWorkspaceKeys = useMemo(
+    () => orderedWorkspaceRefs.map((ws) => ws.key),
+    [orderedWorkspaceRefs],
+  );
+
+  if (!project) {
+    return null;
+  }
+
+  const resolved = resolveProjectSection(
+    {
+      refKey: project.ref.key,
+      id: project.ref.id,
+      rootPath: project.rootPath,
+    },
+    settings,
+  );
+  const showActions = compact || hovered;
+
+  const isDraggingSelf = projectDrag.dragState?.draggingKey === project.ref.key;
+  const isDropTarget =
+    projectDrag.dragState !== null &&
+    projectDrag.dragState.targetSectionId === sectionId &&
+    projectDrag.dragState.targetProjectKey === project.ref.key &&
+    projectDrag.dragState.draggingKey !== project.ref.key;
+  const dropBefore = isDropTarget && projectDrag.dragState?.position === "before";
+  const dropAfter = isDropTarget && projectDrag.dragState?.position === "after";
+
+  const handleProjectDragOver = (event: PointerEvent) => {
+    if (
+      projectDrag.dragState &&
+      projectDrag.dragState.draggingKey !== project.ref.key
+    ) {
+      projectDrag.updateHoverProject(
+        sectionId,
+        project.ref.key,
+        getDropHalf(event, blockHeightRef.current),
+      );
+    }
+  };
+
+  return (
+    <View
+      onLayout={(event) => {
+        blockHeightRef.current = event.nativeEvent.layout.height;
+      }}
+      onPointerEnter={handleProjectDragOver}
+      onPointerMove={handleProjectDragOver}
+      style={[
+        styles.projectBlock,
+        { opacity: isDraggingSelf ? 0.38 : 1 },
+        showTopDivider
+          ? {
+              borderTopWidth: StyleSheet.hairlineWidth,
+              borderTopColor: theme.colors.border,
+              paddingTop: 6,
+            }
+          : null,
+      ]}
+    >
+      {dropBefore ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.dropIndicatorTop,
+            { backgroundColor: theme.colors.accent },
+          ]}
+        />
+      ) : null}
+      {dropAfter ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.dropIndicatorBottom,
+            { backgroundColor: theme.colors.accent },
+          ]}
+        />
+      ) : null}
+      <View
+        {...contextMenuProps(() => onManageProject(project))}
+        onPointerDown={(event) => {
+          projectDrag.startPointerDown(
+            sectionId,
+            project.ref.key,
+            project.ref.id,
+            event,
+          );
+        }}
+        onPointerEnter={() => setHovered(true)}
+        onPointerLeave={() => setHovered(false)}
+        style={[
+          styles.projectHeaderRow,
+          {
+            backgroundColor:
+              hovered && !projectDrag.dragState
+                ? theme.colors.surface1
+                : "transparent",
+          },
+        ]}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={project.displayName}
+          onPress={() => {
+            if (projectDrag.shouldSuppressClick()) {
+              return;
+            }
+            onToggleCollapse(project.ref.key);
+          }}
+          onLongPress={() => {
+            if (projectDrag.dragState) {
+              return;
+            }
+            onManageProject(project);
+          }}
+          style={({ pressed }) => [
+            styles.projectLeft,
+            { opacity: pressed && !projectDrag.dragState ? 0.75 : 1 },
+          ]}
+        >
+          <Icon
+            name={collapsed ? "ChevronRight" : "ChevronDown"}
+            size={12}
+            color={theme.colors.foregroundMuted}
+          />
+          <ProjectIcon project={project} size={18} />
+          <SidebarText
+            numberOfLines={1}
+            style={[styles.projectName, { color: theme.colors.foreground }]}
+          >
+            {project.displayName}
+          </SidebarText>
+          {remoteHostLabel ? (
+            <View style={[styles.remoteHostPill, { backgroundColor: theme.colors.surface2 }]}>
+              <Icon name="Server" size={9} color={theme.colors.foregroundMuted} />
+              <SidebarText
+                numberOfLines={1}
+                style={[styles.remoteHostPillText, { color: theme.colors.foregroundMuted }]}
+              >
+                {remoteHostLabel}
+              </SidebarText>
+            </View>
+          ) : null}
+          {resolved.source === "auto" ? (
+            <View style={[styles.autoBadge, { backgroundColor: theme.colors.surface2 }]}>
+              <SidebarText style={[styles.autoBadgeText, { color: theme.colors.foregroundMuted }]}>
+                {t("common.auto")}
+              </SidebarText>
+            </View>
+          ) : null}
+          {collapsed && workspaceRefs.length > 0 && !showActions ? (
+            <SidebarText style={[styles.projectCount, { color: theme.colors.foregroundMuted }]}>
+              {workspaceRefs.length}
+            </SidebarText>
+          ) : null}
+        </Pressable>
+
+        <View
+          onPointerDown={(event) => {
+            event.stopPropagation?.();
+          }}
+          style={styles.projectRight}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("sidebar.manageProjectLabel", {
+              name: project.displayName,
+            })}
+            hitSlop={4}
+            onPress={() => onManageProject(project)}
+            style={({ pressed }) => [
+              styles.rowActionBtn,
+              {
+                opacity: showActions ? 1 : 0.45,
+                backgroundColor: pressed ? theme.colors.surface2 : "transparent",
+              },
+            ]}
+          >
+            <Icon name="MoreHorizontal" size={14} color={theme.colors.foregroundMuted} />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("sidebar.newWorkspaceLabel", {
+              name: project.displayName,
+            })}
+            hitSlop={4}
+            onPress={() => onOpenProject(project.ref)}
+            style={({ pressed }) => [
+              styles.rowActionBtn,
+              {
+                opacity: showActions ? 1 : 0.45,
+                backgroundColor: pressed ? theme.colors.surface2 : "transparent",
+              },
+            ]}
+          >
+            <Icon name="Plus" size={14} color={theme.colors.foregroundMuted} />
+          </Pressable>
+        </View>
+      </View>
+
+      {!collapsed ? (
+        orderedWorkspaceRefs.length > 0 ? (
+          <View
+            style={[
+              styles.workspaceList,
+              { borderLeftColor: accentColor },
+            ]}
+          >
+            {orderedWorkspaceRefs.map((wsRef) => (
+              <WorkspaceRowItem
+                key={wsRef.key}
+                projectKey={project.ref.key}
+                workspaceRef={wsRef}
+                orderedWorkspaceKeys={orderedWorkspaceKeys}
+                agentRefs={agentsByWorkspaceKey.get(wsRef.key) ?? []}
+                theme={theme}
+                compact={compact}
+                isActive={activeWorkspaceKey === wsRef.key}
+                drag={drag}
+                onPress={onOpenWorkspace}
+                onEdit={onEditWorkspace}
+                onOpenInSplit={onOpenWorkspaceInSplit}
+              />
+            ))}
+          </View>
+        ) : (
+          <View
+            style={[
+              styles.workspaceList,
+              { borderLeftColor: accentColor },
+            ]}
+          >
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => onOpenProject(project.ref)}
+              style={styles.emptyProjectRow}
+            >
+              <SidebarText style={[styles.emptyProjectText, { color: theme.colors.foregroundMuted }]}>
+                {t("sidebar.emptyWorkspaces")}
+              </SidebarText>
+            </Pressable>
+          </View>
+        )
+      ) : null}
+    </View>
+  );
+}
+
+/**
+ * Renders a workspace group whose project is not present in `useProjects()`
+ * (for example, remote-host workspaces or standalone directory sessions).
+ */
+interface FallbackProjectGroupItemProps {
+  sectionId: string;
+  projectKey: string;
+  workspaceRefs: readonly WorkspaceRef[];
+  savedWorkspaceOrder?: readonly string[];
+  agentsByWorkspaceKey: ReadonlyMap<string, readonly AgentRef[]>;
+  theme: PluginTheme;
+  compact: boolean;
+  collapsed: boolean;
+  activeWorkspaceKey: string | null;
+  hostLabelById: ReadonlyMap<string, string>;
+  primaryHostId: string | null;
+  accentColor: string;
+  showTopDivider: boolean;
+  drag: WorkspaceDragController;
+  projectDrag: ProjectDragController;
+  onToggleCollapse(projectKey: string): void;
+  onOpenWorkspace(ref: WorkspaceRef): void;
+  onEditWorkspace(workspace: PluginWorkspaceSnapshot): void;
+  onOpenWorkspaceInSplit?: OpenWorkspaceInSplit;
+  onOpenProject(ref: ProjectRef): void;
+  onManageSyntheticProject(project: PluginProjectSnapshot): void;
+}
+
+function FallbackProjectGroupItem({
+  sectionId,
+  projectKey,
+  workspaceRefs,
+  savedWorkspaceOrder,
+  agentsByWorkspaceKey,
+  theme,
+  compact,
+  collapsed,
+  activeWorkspaceKey,
+  hostLabelById,
+  primaryHostId,
+  accentColor,
+  showTopDivider,
+  drag,
+  projectDrag,
+  onToggleCollapse,
+  onOpenWorkspace,
+  onEditWorkspace,
+  onOpenWorkspaceInSplit,
+  onOpenProject,
+  onManageSyntheticProject,
+}: FallbackProjectGroupItemProps) {
+  const { t } = useTranslation(messages);
+  const firstWorkspace = useWorkspace(workspaceRefs[0]);
+  const [hovered, setHovered] = useState(false);
+  const blockHeightRef = useRef(44);
+
+  const orderedWorkspaceRefs = useMemo(
+    () => applySavedWorkspaceOrder(workspaceRefs, savedWorkspaceOrder),
+    [workspaceRefs, savedWorkspaceOrder],
+  );
+  const orderedWorkspaceKeys = useMemo(
+    () => orderedWorkspaceRefs.map((ws) => ws.key),
+    [orderedWorkspaceRefs],
+  );
+
+  if (!firstWorkspace) {
+    return null;
+  }
+
+  const syntheticProject: PluginProjectSnapshot = {
+    ref: firstWorkspace.project,
+    hostId: firstWorkspace.hostId,
+    displayName: firstWorkspace.projectDisplayName,
+    rootPath: firstWorkspace.projectRootPath,
+    kind: firstWorkspace.projectKind,
+    iconRevision: null,
+  };
+
+  const remoteHostLabel =
+    primaryHostId && firstWorkspace.hostId !== primaryHostId
+      ? hostLabelById.get(firstWorkspace.hostId) ?? firstWorkspace.hostId
+      : null;
+  const showActions = compact || hovered;
+
+  const isDraggingSelf = projectDrag.dragState?.draggingKey === projectKey;
+  const isDropTarget =
+    projectDrag.dragState !== null &&
+    projectDrag.dragState.targetSectionId === sectionId &&
+    projectDrag.dragState.targetProjectKey === projectKey &&
+    projectDrag.dragState.draggingKey !== projectKey;
+  const dropBefore = isDropTarget && projectDrag.dragState?.position === "before";
+  const dropAfter = isDropTarget && projectDrag.dragState?.position === "after";
+
+  const handleProjectDragOver = (event: PointerEvent) => {
+    if (
+      projectDrag.dragState &&
+      projectDrag.dragState.draggingKey !== projectKey
+    ) {
+      projectDrag.updateHoverProject(
+        sectionId,
+        projectKey,
+        getDropHalf(event, blockHeightRef.current),
+      );
+    }
+  };
+
+  return (
+    <View
+      onLayout={(event) => {
+        blockHeightRef.current = event.nativeEvent.layout.height;
+      }}
+      onPointerEnter={handleProjectDragOver}
+      onPointerMove={handleProjectDragOver}
+      style={[
+        styles.projectBlock,
+        { opacity: isDraggingSelf ? 0.38 : 1 },
+        showTopDivider
+          ? {
+              borderTopWidth: StyleSheet.hairlineWidth,
+              borderTopColor: theme.colors.border,
+              paddingTop: 6,
+            }
+          : null,
+      ]}
+    >
+      {dropBefore ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.dropIndicatorTop,
+            { backgroundColor: theme.colors.accent },
+          ]}
+        />
+      ) : null}
+      {dropAfter ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.dropIndicatorBottom,
+            { backgroundColor: theme.colors.accent },
+          ]}
+        />
+      ) : null}
+      <View
+        {...contextMenuProps(() => onManageSyntheticProject(syntheticProject))}
+        onPointerDown={(event) => {
+          projectDrag.startPointerDown(
+            sectionId,
+            projectKey,
+            syntheticProject.ref.id,
+            event,
+          );
+        }}
+        onPointerEnter={() => setHovered(true)}
+        onPointerLeave={() => setHovered(false)}
+        style={[
+          styles.projectHeaderRow,
+          {
+            backgroundColor:
+              hovered && !projectDrag.dragState
+                ? theme.colors.surface1
+                : "transparent",
+          },
+        ]}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={syntheticProject.displayName}
+          onPress={() => {
+            if (projectDrag.shouldSuppressClick()) {
+              return;
+            }
+            onToggleCollapse(projectKey);
+          }}
+          onLongPress={() => {
+            if (projectDrag.dragState) {
+              return;
+            }
+            onManageSyntheticProject(syntheticProject);
+          }}
+          style={({ pressed }) => [
+            styles.projectLeft,
+            { opacity: pressed && !projectDrag.dragState ? 0.75 : 1 },
+          ]}
+        >
+          <Icon
+            name={collapsed ? "ChevronRight" : "ChevronDown"}
+            size={12}
+            color={theme.colors.foregroundMuted}
+          />
+          <ProjectIcon project={syntheticProject} size={18} />
+          <SidebarText
+            numberOfLines={1}
+            style={[styles.projectName, { color: theme.colors.foreground }]}
+          >
+            {syntheticProject.displayName}
+          </SidebarText>
+          {remoteHostLabel ? (
+            <View style={[styles.remoteHostPill, { backgroundColor: theme.colors.surface2 }]}>
+              <Icon name="Server" size={9} color={theme.colors.foregroundMuted} />
+              <SidebarText
+                numberOfLines={1}
+                style={[styles.remoteHostPillText, { color: theme.colors.foregroundMuted }]}
+              >
+                {remoteHostLabel}
+              </SidebarText>
+            </View>
+          ) : null}
+          {collapsed && workspaceRefs.length > 0 && !showActions ? (
+            <SidebarText style={[styles.projectCount, { color: theme.colors.foregroundMuted }]}>
+              {workspaceRefs.length}
+            </SidebarText>
+          ) : null}
+        </Pressable>
+
+        <View
+          onPointerDown={(event) => {
+            event.stopPropagation?.();
+          }}
+          style={styles.projectRight}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("sidebar.manageProjectLabel", {
+              name: syntheticProject.displayName,
+            })}
+            hitSlop={4}
+            onPress={() => onManageSyntheticProject(syntheticProject)}
+            style={({ pressed }) => [
+              styles.rowActionBtn,
+              {
+                opacity: showActions ? 1 : 0.45,
+                backgroundColor: pressed ? theme.colors.surface2 : "transparent",
+              },
+            ]}
+          >
+            <Icon name="MoreHorizontal" size={14} color={theme.colors.foregroundMuted} />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("sidebar.openProjectLabel", {
+              name: syntheticProject.displayName,
+            })}
+            hitSlop={4}
+            onPress={() => onOpenProject(syntheticProject.ref)}
+            style={({ pressed }) => [
+              styles.rowActionBtn,
+              {
+                opacity: showActions ? 1 : 0.45,
+                backgroundColor: pressed ? theme.colors.surface2 : "transparent",
+              },
+            ]}
+          >
+            <Icon name="Plus" size={14} color={theme.colors.foregroundMuted} />
+          </Pressable>
+        </View>
+      </View>
+
+      {!collapsed ? (
+        <View
+          style={[
+            styles.workspaceList,
+            { borderLeftColor: accentColor },
+          ]}
+        >
+          {orderedWorkspaceRefs.map((wsRef) => (
+            <WorkspaceRowItem
+              key={wsRef.key}
+              projectKey={projectKey}
+              workspaceRef={wsRef}
+              orderedWorkspaceKeys={orderedWorkspaceKeys}
+              agentRefs={agentsByWorkspaceKey.get(wsRef.key) ?? []}
+              theme={theme}
+              compact={compact}
+              isActive={activeWorkspaceKey === wsRef.key}
+              drag={drag}
+              onPress={onOpenWorkspace}
+              onEdit={onEditWorkspace}
+              onOpenInSplit={onOpenWorkspaceInSplit}
+            />
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+interface SectionHeaderProps {
+  sectionId?: string;
+  title: string;
+  icon: string;
+  iconColor: string;
+  count: number;
+  isCollapsed: boolean;
+  hasActivity: boolean;
+  theme: PluginTheme;
+  compact: boolean;
+  mutedTitle?: boolean;
+  projectDrag?: ProjectDragController;
+  onToggle(): void;
+  onEdit?(): void;
+}
+
+function SectionHeader({
+  sectionId,
+  title,
+  icon,
+  iconColor,
+  count,
+  isCollapsed,
+  hasActivity,
+  theme,
+  compact,
+  mutedTitle = false,
+  projectDrag,
+  onToggle,
+  onEdit,
+}: SectionHeaderProps) {
+  const { t } = useTranslation(messages);
+  const [hovered, setHovered] = useState(false);
+  const isDropHighlight =
+    Boolean(sectionId) &&
+    projectDrag?.dragState !== null &&
+    projectDrag?.dragState?.targetSectionId === sectionId &&
+    projectDrag?.dragState?.targetProjectKey === null &&
+    projectDrag?.dragState?.fromSectionId !== sectionId;
+
+  const headerBg = isDropHighlight
+    ? `${theme.colors.accent}24`
+    : mutedTitle
+      ? hovered
+        ? theme.colors.surface2
+        : theme.colors.surface1
+      : hovered
+        ? `${iconColor}20`
+        : `${iconColor}14`;
+
+  const handleHeaderDragOver = () => {
+    if (sectionId && projectDrag?.dragState) {
+      projectDrag.updateHoverSection(sectionId);
+    }
+  };
+
+  return (
+    <View
+      {...contextMenuProps(onEdit)}
+      onPointerEnter={() => {
+        setHovered(true);
+        handleHeaderDragOver();
+      }}
+      onPointerMove={handleHeaderDragOver}
+      onPointerLeave={() => setHovered(false)}
+      style={[
+        styles.sectionHeaderRow,
+        {
+          backgroundColor: headerBg,
+          borderColor: isDropHighlight
+            ? theme.colors.accent
+            : mutedTitle
+              ? theme.colors.border
+              : `${iconColor}2E`,
+        },
+      ]}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("sidebar.toggleSectionLabel", { title })}
+        onPress={onToggle}
+        onLongPress={onEdit}
+        style={({ pressed }) => [
+          styles.sectionHeaderLeft,
+          { opacity: pressed ? 0.75 : 1 },
+        ]}
+      >
+        <Icon
+          name={isCollapsed ? "ChevronRight" : "ChevronDown"}
+          size={12}
+          color={mutedTitle ? theme.colors.foregroundMuted : iconColor}
+        />
+        <View
+          style={[
+            styles.sectionIconBadge,
+            {
+              backgroundColor: mutedTitle
+                ? theme.colors.surface1
+                : `${iconColor}28`,
+            },
+          ]}
+        >
+          <Icon name={icon} size={12} color={iconColor} />
+        </View>
+        <SidebarText
+          numberOfLines={1}
+          style={[
+            styles.sectionTitle,
+            { color: mutedTitle ? theme.colors.foregroundMuted : theme.colors.foreground },
+          ]}
+        >
+          {title}
+        </SidebarText>
+        <View
+          style={[
+            styles.sectionCountBadge,
+            {
+              backgroundColor: mutedTitle
+                ? theme.colors.surface1
+                : `${iconColor}26`,
+            },
+          ]}
+        >
+          <SidebarText
+            style={[
+              styles.sectionCountText,
+              { color: mutedTitle ? theme.colors.foregroundMuted : iconColor },
+            ]}
+          >
+            {count}
+          </SidebarText>
+        </View>
+        {isCollapsed && hasActivity ? (
+          <View
+            style={[styles.sectionActivityDot, { backgroundColor: theme.colors.accent }]}
+          />
+        ) : null}
+      </Pressable>
+
+      {onEdit ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("sidebar.editSectionLabel", { title })}
+          hitSlop={4}
+          onPress={onEdit}
+          style={({ pressed }) => [
+            styles.rowActionBtn,
+            {
+              opacity: compact || hovered ? 1 : 0.4,
+              backgroundColor: pressed ? theme.colors.surface2 : "transparent",
+            },
+          ]}
+        >
+          <Icon name="Pencil" size={11} color={theme.colors.foregroundMuted} />
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+export function createSectionedSidebarView(openCategoriesSettings: () => void) {
+  return function SectionedSidebarView({
+    theme,
+    layout,
+    active,
+    navigation,
+    dismiss,
+  }: PluginSidebarViewProps) {
+    const { t } = useTranslation(messages);
+    const hosts = useHosts();
+    const category = useCategorySettings();
+    const deleteProjectRpc = useRpc(projectDeleteRpc);
+    const toast = useToast();
+    const splitBridge = useSplitBridge();
+    const [deletingProject, setDeletingProject] = useState(false);
+    const {
+      collapsedSections,
+      collapsedProjects,
+      toggleSection,
+      toggleProject,
+    } = useSidebarCollapseState();
+
+    const [selectedHostId, setSelectedHostId] = useState<string | null>(null);
+    const [searchOpen, setSearchOpen] = useState(false);
+    const [searchQuery, setSearchQuery] = useState("");
+
+    const [sectionModalOpen, setSectionModalOpen] = useState(false);
+    const [editingSection, setEditingSection] = useState<CategorySection | null>(null);
+    const [pendingAssignProject, setPendingAssignProject] =
+      useState<PluginProjectSnapshot | null>(null);
+    const [assignModalProject, setAssignModalProject] =
+      useState<PluginProjectSnapshot | null>(null);
+    const [renamingProject, setRenamingProject] =
+      useState<PluginProjectSnapshot | null>(null);
+    const [editingWorkspace, setEditingWorkspace] =
+      useState<PluginWorkspaceSnapshot | null>(null);
+    const [editingAgent, setEditingAgent] =
+      useState<PluginAgentSnapshot | null>(null);
+    const [optimisticWorkspaceOrder, setOptimisticWorkspaceOrder] = useState<
+      Record<string, string[]>
+    >({});
+    const [optimisticProjectOrder, setOptimisticProjectOrder] = useState<
+      Record<string, string[]>
+    >({});
+
+    useEffect(() => {
+      if (category.isReady) {
+        setOptimisticWorkspaceOrder({});
+      }
+    }, [category.isReady, category.values.workspaceOrderByProject]);
+
+    useEffect(() => {
+      if (category.isReady) {
+        setOptimisticProjectOrder({});
+      }
+    }, [category.isReady, category.values.projectOrderBySection]);
+
+    const handleCommitWorkspaceOrder = useCallback(
+      (projectKey: string, nextKeys: string[]) => {
+        setOptimisticWorkspaceOrder((prev) => ({
+          ...prev,
+          [projectKey]: nextKeys,
+        }));
+        void category.setWorkspaceOrder(projectKey, nextKeys);
+      },
+      [category],
+    );
+
+    const workspaceDrag = useWorkspaceDragController(handleCommitWorkspaceOrder);
+
+    const getSavedWorkspaceOrder = (projectKey: string): readonly string[] | undefined =>
+      optimisticWorkspaceOrder[projectKey] ??
+      category.values.workspaceOrderByProject[projectKey];
+
+    const getSavedProjectOrder = useCallback(
+      (sectionId: string): readonly string[] | undefined =>
+        optimisticProjectOrder[sectionId] ??
+        category.values.projectOrderBySection[sectionId],
+      [optimisticProjectOrder, category.values.projectOrderBySection],
+    );
+
+    const primaryHostId = hosts[0]?.serverId ?? null;
+    const activeHostFilter = useMemo(
+      () =>
+        selectedHostId && hosts.some((host) => host.serverId === selectedHostId)
+          ? [selectedHostId]
+          : undefined,
+      [hosts, selectedHostId],
+    );
+
+    const hostLabelById = useMemo(() => {
+      const map = new Map<string, string>();
+      for (const host of hosts) {
+        map.set(host.serverId, host.label);
+      }
+      return map;
+    }, [hosts]);
+
+    const normalizedQuery = searchQuery.trim().toLowerCase();
+
+    // Count non-background workspaces per host (unfiltered by host selection) for host pills.
+    const workspaceGroupsByHost = useWorkspaces({
+      where: (workspace) => !workspace.background,
+      groupBy: (workspace) => workspace.hostId,
+    });
+
+    const workspaceCountByHost = useMemo(() => {
+      const map = new Map<string, number>();
+      for (const group of workspaceGroupsByHost) {
+        map.set(group.key, group.items.length);
+      }
+      return map;
+    }, [workspaceGroupsByHost]);
+
+    // All non-background agents across selected host(s), grouped by workspace key.
+    const agentGroupsByWorkspace = useAgents({
+      hosts: activeHostFilter,
+      where: (agent) => !agent.background,
+      groupBy: (agent) => agent.workspace.key,
+      orderBy: compareAgents,
+    });
+
+    const agentsByWorkspaceKey = useMemo(() => {
+      const map = new Map<string, readonly AgentRef[]>();
+      for (const group of agentGroupsByWorkspace) {
+        map.set(group.key, group.items);
+      }
+      return map;
+    }, [agentGroupsByWorkspace]);
+
+    // All non-background workspaces across selected host(s), grouped by project key.
+    const workspaceGroupsByProject = useWorkspaces({
+      hosts: activeHostFilter,
+      where: (workspace) => {
+        if (workspace.background) {
+          return false;
+        }
+        if (!normalizedQuery) {
+          return true;
+        }
+        const hostName = hostLabelById.get(workspace.hostId) ?? "";
+        const hay = [
+          workspace.title ?? "",
+          workspace.name,
+          workspace.branch ?? "",
+          workspace.projectDisplayName,
+          hostName,
+        ]
+          .join(" ")
+          .toLowerCase();
+        return hay.includes(normalizedQuery);
+      },
+      groupBy: (workspace) => workspace.project.key,
+      orderBy: compareWorkspaces,
+    });
+
+    const workspacesByProjectKey = useMemo(() => {
+      const map = new Map<string, readonly WorkspaceRef[]>();
+      for (const group of workspaceGroupsByProject) {
+        map.set(group.key, group.items);
+      }
+      return map;
+    }, [workspaceGroupsByProject]);
+
+    const visibleWorkspaceKeySet = useMemo(() => {
+      const set = new Set<string>();
+      for (const group of workspaceGroupsByProject) {
+        for (const wsRef of group.items) {
+          set.add(wsRef.key);
+        }
+      }
+      return set;
+    }, [workspaceGroupsByProject]);
+
+    // Any agent whose workspace isn't in the visible workspace list (e.g. standalone remote sessions).
+    const orphanAgents = useMemo(() => {
+      const list: AgentRef[] = [];
+      for (const group of agentGroupsByWorkspace) {
+        if (!visibleWorkspaceKeySet.has(group.key)) {
+          for (const agentRef of group.items) {
+            list.push(agentRef);
+          }
+        }
+      }
+      return list;
+    }, [agentGroupsByWorkspace, visibleWorkspaceKeySet]);
+
+    const activeAttentionBySection = useWorkspaces({
+      hosts: activeHostFilter,
+      where: (workspace) => !workspace.background && workspace.indicator !== "done",
+      groupBy: (workspace) => {
+        const resolved = resolveProjectSection(
+          {
+            refKey: workspace.project.key,
+            id: workspace.projectId,
+            rootPath: workspace.projectRootPath,
+          },
+          category.values,
+        );
+        return resolved.sectionId ?? UNASSIGNED_SECTION_ID;
+      },
+    });
+
+    const attentionCountBySection = useMemo(() => {
+      const map = new Map<string, number>();
+      for (const group of activeAttentionBySection) {
+        map.set(group.key, group.items.length);
+      }
+      return map;
+    }, [activeAttentionBySection]);
+
+    const projectGroupsBySection = useProjects({
+      hosts: activeHostFilter,
+      where: (project) => {
+        if (!normalizedQuery) {
+          return true;
+        }
+        const hostName = hostLabelById.get(project.hostId) ?? "";
+        const matchesProject =
+          project.displayName.toLowerCase().includes(normalizedQuery) ||
+          project.rootPath.toLowerCase().includes(normalizedQuery) ||
+          hostName.toLowerCase().includes(normalizedQuery);
+        if (matchesProject) {
+          return true;
+        }
+        return (workspacesByProjectKey.get(project.ref.key)?.length ?? 0) > 0;
+      },
+      groupBy: (project) => {
+        const resolved = resolveProjectSection(
+          {
+            refKey: project.ref.key,
+            id: project.ref.id,
+            rootPath: project.rootPath,
+          },
+          category.values,
+        );
+        return resolved.sectionId ?? UNASSIGNED_SECTION_ID;
+      },
+      orderBy: ["displayName", "asc"],
+    });
+
+    const projectsBySectionId = useMemo(() => {
+      const map = new Map<string, readonly ProjectRef[]>();
+      for (const group of projectGroupsBySection) {
+        map.set(group.key, group.items);
+      }
+      return map;
+    }, [projectGroupsBySection]);
+
+    const knownProjectKeys = useMemo(() => {
+      const set = new Set<string>();
+      for (const group of projectGroupsBySection) {
+        for (const projectRef of group.items) {
+          set.add(projectRef.key);
+        }
+      }
+      return set;
+    }, [projectGroupsBySection]);
+
+    // Workspaces from other hosts / directories whose project is not in `useProjects()`.
+    const fallbackGroupsBySection = useWorkspaces({
+      hosts: activeHostFilter,
+      where: (workspace) =>
+        !workspace.background && !knownProjectKeys.has(workspace.project.key),
+      groupBy: (workspace) => {
+        const resolved = resolveProjectSection(
+          {
+            refKey: workspace.project.key,
+            id: workspace.projectId,
+            rootPath: workspace.projectRootPath,
+          },
+          category.values,
+        );
+        return resolved.sectionId ?? UNASSIGNED_SECTION_ID;
+      },
+      orderBy: compareWorkspaces,
+    });
+
+    const fallbackProjectKeysBySectionId = useMemo(() => {
+      const map = new Map<string, string[]>();
+      for (const group of fallbackGroupsBySection) {
+        const seen = new Set<string>();
+        const projectKeys: string[] = [];
+        for (const wsRef of group.items) {
+          // Locate which project group contains this workspace ref.
+          for (const projGroup of workspaceGroupsByProject) {
+            if (
+              !seen.has(projGroup.key) &&
+              projGroup.items.some((item) => item.key === wsRef.key)
+            ) {
+              seen.add(projGroup.key);
+              projectKeys.push(projGroup.key);
+              break;
+            }
+          }
+        }
+        map.set(group.key, projectKeys);
+      }
+      return map;
+    }, [fallbackGroupsBySection, workspaceGroupsByProject]);
+
+    const getOrderedSectionItems = useCallback(
+      (sectionId: string) => {
+        const rawProjects = projectsBySectionId.get(sectionId) ?? [];
+        const rawFallbacks = fallbackProjectKeysBySectionId.get(sectionId) ?? [];
+        const savedOrder = getSavedProjectOrder(sectionId);
+        const orderedProjects = applySavedOrder(rawProjects, savedOrder, "end");
+        const orderedFallbacks = applySavedOrder(
+          rawFallbacks.map((key) => ({ key })),
+          savedOrder,
+          "end",
+        ).map((item) => item.key);
+        const allKeys = [
+          ...orderedProjects.map((p) => p.key),
+          ...orderedFallbacks,
+        ];
+        return { orderedProjects, orderedFallbacks, allKeys };
+      },
+      [projectsBySectionId, fallbackProjectKeysBySectionId, getSavedProjectOrder],
+    );
+
+    const handleCommitProjectMove = useCallback(
+      (input: {
+        fromSectionId: string;
+        toSectionId: string;
+        projectKey: string;
+        projectId: string;
+        targetProjectKey: string | null;
+        position: DropPosition;
+      }) => {
+        const targetItems = getOrderedSectionItems(input.toSectionId);
+        const nextTargetOrder = insertKeyRelative(
+          targetItems.allKeys,
+          input.projectKey,
+          input.targetProjectKey,
+          input.position,
+        );
+        const sourceItems = getOrderedSectionItems(input.fromSectionId);
+        const nextSourceOrder =
+          input.fromSectionId === input.toSectionId
+            ? undefined
+            : sourceItems.allKeys.filter((key) => key !== input.projectKey);
+
+        if (
+          input.fromSectionId === input.toSectionId &&
+          nextTargetOrder.length === targetItems.allKeys.length &&
+          nextTargetOrder.every((key, idx) => key === targetItems.allKeys[idx])
+        ) {
+          return;
+        }
+
+        setOptimisticProjectOrder((prev) => ({
+          ...prev,
+          [input.toSectionId]: nextTargetOrder,
+          ...(nextSourceOrder !== undefined
+            ? { [input.fromSectionId]: nextSourceOrder }
+            : {}),
+        }));
+
+        void category.reorderOrMoveProject({
+          projectKey: input.projectKey,
+          projectId: input.projectId,
+          fromSectionId: input.fromSectionId,
+          toSectionId: input.toSectionId,
+          nextTargetOrder,
+          nextSourceOrder,
+        });
+      },
+      [category, getOrderedSectionItems],
+    );
+
+    const projectDrag = useProjectDragController(handleCommitProjectMove);
+
+    const handleOpenWorkspace = (ref: WorkspaceRef) => {
+      navigation.openWorkspace(ref);
+      if (layout.compact) {
+        dismiss();
+      }
+    };
+
+    const handleOpenAgent = (ref: AgentRef) => {
+      navigation.openAgent(ref);
+      if (layout.compact) {
+        dismiss();
+      }
+    };
+
+    const handleOpenProject = (ref: ProjectRef) => {
+      navigation.openProject(ref);
+      if (layout.compact) {
+        dismiss();
+      }
+    };
+
+    const handleOpenAddSection = () => {
+      setEditingSection(null);
+      setPendingAssignProject(null);
+      setSectionModalOpen(true);
+    };
+
+    const handleOpenEditSection = (section: CategorySection) => {
+      setEditingSection(section);
+      setPendingAssignProject(null);
+      setSectionModalOpen(true);
+    };
+
+    const unassignedItems = getOrderedSectionItems(UNASSIGNED_SECTION_ID);
+    const unassignedProjects = unassignedItems.orderedProjects;
+    const unassignedFallbackKeys = unassignedItems.orderedFallbacks;
+    const activeWorkspaceKey = active.workspace?.key ?? null;
+    const splitTarget = active.workspace;
+    const openInSplit = splitBridge !== null && splitTarget !== null
+      ? (agent: AgentRef, title?: string, projectName?: string) => {
+          const result = splitBridge.openAgentBeside({
+            targetWorkspaceId: splitTarget.id,
+            agentId: agent.id,
+            hostId: agent.hostId,
+            title,
+            projectName,
+          });
+          if (!result.ok) {
+            toast.error(t(result.errorCode === "WORKSPACE_UNAVAILABLE"
+              ? "toast.splitWorkspaceUnavailable"
+              : "toast.splitOpenFailed"));
+          } else if (layout.compact) {
+            dismiss();
+          }
+          return result.ok;
+        }
+      : undefined;
+    const onOpenWorkspaceInSplit: OpenWorkspaceInSplit | undefined = openInSplit
+      ? (workspace, agent) => openInSplit(agent, workspace.title ?? undefined, workspace.projectDisplayName)
+      : undefined;
+    const onOpenAgentInSplit = openInSplit
+      ? (agent: PluginAgentSnapshot) => openInSplit(agent.ref, agent.title ?? undefined)
+      : undefined;
+    const editingWorkspaceAgent = editingWorkspace && editingWorkspace.ref.key !== activeWorkspaceKey
+      ? agentsByWorkspaceKey.get(editingWorkspace.ref.key)?.[0]
+      : undefined;
+    const activeAgentKey = active.agent?.key ?? null;
+    const showRemoteBadges = hosts.length > 1 && selectedHostId === null;
+
+    const inactiveHostsToShow = useMemo(() => {
+      if (hosts.length <= 1) {
+        return [];
+      }
+      if (selectedHostId) {
+        const chosen = hosts.find((h) => h.serverId === selectedHostId);
+        if (chosen && chosen.status !== "online" && (workspaceCountByHost.get(chosen.serverId) ?? 0) === 0) {
+          return [chosen];
+        }
+        return [];
+      }
+      return hosts.filter(
+        (h) => h.status !== "online" && (workspaceCountByHost.get(h.serverId) ?? 0) === 0,
+      );
+    }, [hosts, selectedHostId, workspaceCountByHost]);
+
+    return (
+      <View style={[styles.root, { backgroundColor: theme.colors.surface0 }]}>
+        <View style={[styles.toolbar, { borderBottomColor: theme.colors.border }]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("sidebar.addSectionLabel")}
+            onPress={handleOpenAddSection}
+            style={({ pressed }) => [
+              styles.addSectionGhost,
+              { backgroundColor: pressed ? theme.colors.surface1 : "transparent" },
+            ]}
+          >
+            <Icon name="FolderPlus" size={14} color={theme.colors.foregroundMuted} />
+            <SidebarText style={[styles.addSectionText, { color: theme.colors.foregroundMuted }]}>
+              {t("sidebar.addSection")}
+            </SidebarText>
+          </Pressable>
+
+          <View style={styles.toolbarRight}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("sidebar.searchLabel")}
+              onPress={() => {
+                setSearchOpen((prev) => {
+                  if (prev) {
+                    setSearchQuery("");
+                  }
+                  return !prev;
+                });
+              }}
+              style={({ pressed }) => [
+                styles.toolbarIconBtn,
+                {
+                  backgroundColor:
+                    searchOpen || pressed ? theme.colors.surface1 : "transparent",
+                },
+              ]}
+            >
+              <Icon
+                name={searchOpen ? "X" : "Search"}
+                size={14}
+                color={
+                  searchOpen ? theme.colors.accent : theme.colors.foregroundMuted
+                }
+              />
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("sidebar.openSettingsLabel")}
+              onPress={openCategoriesSettings}
+              style={({ pressed }) => [
+                styles.toolbarIconBtn,
+                { backgroundColor: pressed ? theme.colors.surface1 : "transparent" },
+              ]}
+            >
+              <Icon name="SlidersHorizontal" size={14} color={theme.colors.foregroundMuted} />
+            </Pressable>
+          </View>
+        </View>
+
+        {hosts.length > 1 ? (
+          <View style={[styles.hostBar, { borderBottomColor: theme.colors.border }]}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={styles.hostBarContent}
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("sidebar.allHostsLabel")}
+                onPress={() => setSelectedHostId(null)}
+                style={[
+                  styles.hostChip,
+                  {
+                    backgroundColor:
+                      selectedHostId === null ? theme.colors.surface2 : "transparent",
+                    borderColor:
+                      selectedHostId === null ? theme.colors.border : "transparent",
+                  },
+                ]}
+              >
+                <SidebarText
+                  style={[
+                    styles.hostChipText,
+                    {
+                      color:
+                        selectedHostId === null
+                          ? theme.colors.foreground
+                          : theme.colors.foregroundMuted,
+                      fontWeight: selectedHostId === null ? "600" : "500",
+                    },
+                  ]}
+                >
+                  {t("common.all")}
+                </SidebarText>
+              </Pressable>
+
+              {hosts.map((host) => {
+                const selected = selectedHostId === host.serverId;
+                const count = workspaceCountByHost.get(host.serverId) ?? 0;
+                const statusColor = getHostStatusColor(host.status, theme);
+                return (
+                  <Pressable
+                    key={host.serverId}
+                    accessibilityRole="button"
+                    accessibilityLabel={t("sidebar.hostLabel", { label: host.label })}
+                    onPress={() =>
+                      setSelectedHostId((prev) =>
+                        prev === host.serverId ? null : host.serverId,
+                      )
+                    }
+                    style={[
+                      styles.hostChip,
+                      {
+                        backgroundColor: selected ? theme.colors.surface2 : "transparent",
+                        borderColor: selected ? theme.colors.border : "transparent",
+                        opacity: host.status === "offline" && count === 0 ? 0.65 : 1,
+                      },
+                    ]}
+                  >
+                    <View
+                      style={[styles.hostStatusDot, { backgroundColor: statusColor }]}
+                    />
+                    <SidebarText
+                      numberOfLines={1}
+                      style={[
+                        styles.hostChipText,
+                        {
+                          color: selected
+                            ? theme.colors.foreground
+                            : theme.colors.foregroundMuted,
+                          fontWeight: selected ? "600" : "500",
+                        },
+                      ]}
+                    >
+                      {host.label}
+                    </SidebarText>
+                    {count > 0 ? (
+                      <SidebarText
+                        style={[
+                          styles.hostChipCount,
+                          { color: theme.colors.foregroundMuted },
+                        ]}
+                      >
+                        {count}
+                      </SidebarText>
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+        ) : null}
+
+        {searchOpen ? (
+          <View style={[styles.searchContainer, { borderBottomColor: theme.colors.border }]}>
+            <TextInput
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder={t("sidebar.searchPlaceholder")}
+              placeholderTextColor={theme.colors.foregroundMuted}
+              autoFocus
+              style={[
+                styles.searchInput,
+                {
+                  color: theme.colors.foreground,
+                  backgroundColor: theme.colors.surface1,
+                  borderColor: theme.colors.border,
+                },
+              ]}
+            />
+          </View>
+        ) : null}
+
+        <ScrollView
+          style={styles.scroll}
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+        >
+          {category.values.sections.map((section) => {
+            const sectionItems = getOrderedSectionItems(section.id);
+            const sectionProjects = sectionItems.orderedProjects;
+            const sectionFallbacks = sectionItems.orderedFallbacks;
+            const totalItems = sectionProjects.length + sectionFallbacks.length;
+
+            if (
+              totalItems === 0 &&
+              (normalizedQuery.length > 0 || !category.values.showEmptySections)
+            ) {
+              return null;
+            }
+
+            const isCollapsed =
+              normalizedQuery.length === 0 && collapsedSections.has(section.id);
+            const colorHex = getSectionColorHex(section.color);
+            const attentionCount = attentionCountBySection.get(section.id) ?? 0;
+
+            return (
+              <View key={section.id} style={styles.sectionBlock}>
+                <SectionHeader
+                  sectionId={section.id}
+                  title={section.name}
+                  icon={section.icon}
+                  iconColor={colorHex}
+                  count={totalItems}
+                  isCollapsed={isCollapsed}
+                  hasActivity={attentionCount > 0}
+                  theme={theme}
+                  compact={layout.compact}
+                  projectDrag={projectDrag}
+                  onToggle={() => toggleSection(section.id)}
+                  onEdit={() => handleOpenEditSection(section)}
+                />
+
+                {!isCollapsed ? (
+                  totalItems > 0 ? (
+                    <View style={styles.sectionBody}>
+                      {sectionProjects.map((projectRef, projIdx) => (
+                        <ProjectGroupItem
+                          key={projectRef.key}
+                          sectionId={section.id}
+                          projectRef={projectRef}
+                          workspaceRefs={
+                            workspacesByProjectKey.get(projectRef.key) ?? []
+                          }
+                          savedWorkspaceOrder={getSavedWorkspaceOrder(projectRef.key)}
+                          agentsByWorkspaceKey={agentsByWorkspaceKey}
+                          settings={category.values}
+                          theme={theme}
+                          compact={layout.compact}
+                          collapsed={
+                            normalizedQuery.length === 0 &&
+                            collapsedProjects.has(projectRef.key)
+                          }
+                          activeWorkspaceKey={activeWorkspaceKey}
+                          remoteHostLabel={
+                            showRemoteBadges &&
+                            primaryHostId &&
+                            projectRef.hostId !== primaryHostId
+                              ? hostLabelById.get(projectRef.hostId) ?? projectRef.hostId
+                              : null
+                          }
+                          accentColor={theme.colors.border}
+                          showTopDivider={projIdx > 0}
+                          drag={workspaceDrag}
+                          projectDrag={projectDrag}
+                          onToggleCollapse={toggleProject}
+                          onOpenWorkspace={handleOpenWorkspace}
+                          onEditWorkspace={setEditingWorkspace}
+                          onOpenWorkspaceInSplit={onOpenWorkspaceInSplit}
+                          onOpenProject={handleOpenProject}
+                          onManageProject={setAssignModalProject}
+                        />
+                      ))}
+
+                      {sectionFallbacks.map((projectKey, fbIdx) => (
+                        <FallbackProjectGroupItem
+                          key={projectKey}
+                          sectionId={section.id}
+                          projectKey={projectKey}
+                          workspaceRefs={workspacesByProjectKey.get(projectKey) ?? []}
+                          savedWorkspaceOrder={getSavedWorkspaceOrder(projectKey)}
+                          agentsByWorkspaceKey={agentsByWorkspaceKey}
+                          theme={theme}
+                          compact={layout.compact}
+                          collapsed={
+                            normalizedQuery.length === 0 &&
+                            collapsedProjects.has(projectKey)
+                          }
+                          activeWorkspaceKey={activeWorkspaceKey}
+                          hostLabelById={hostLabelById}
+                          primaryHostId={showRemoteBadges ? primaryHostId : null}
+                          accentColor={theme.colors.border}
+                          showTopDivider={sectionProjects.length + fbIdx > 0}
+                          drag={workspaceDrag}
+                          projectDrag={projectDrag}
+                          onToggleCollapse={toggleProject}
+                          onOpenWorkspace={handleOpenWorkspace}
+                          onEditWorkspace={setEditingWorkspace}
+                          onOpenWorkspaceInSplit={onOpenWorkspaceInSplit}
+                          onOpenProject={handleOpenProject}
+                          onManageSyntheticProject={setAssignModalProject}
+                        />
+                      ))}
+                    </View>
+                  ) : (
+                    <View
+                      onPointerEnter={() => {
+                        if (projectDrag.dragState) {
+                          projectDrag.updateHoverSection(section.id);
+                        }
+                      }}
+                      style={styles.emptySectionBox}
+                    >
+                      <SidebarText
+                        style={[
+                          styles.emptySectionText,
+                          { color: theme.colors.foregroundMuted },
+                        ]}
+                      >
+                        {t("sidebar.emptySectionHint")}
+                      </SidebarText>
+                    </View>
+                  )
+                ) : null}
+              </View>
+            );
+          })}
+
+          {unassignedProjects.length + unassignedFallbackKeys.length > 0 ? (
+            <View style={styles.sectionBlock}>
+              <SectionHeader
+                sectionId={UNASSIGNED_SECTION_ID}
+                title={t("common.unassigned")}
+                icon="Inbox"
+                iconColor={theme.colors.foregroundMuted}
+                count={unassignedProjects.length + unassignedFallbackKeys.length}
+                isCollapsed={
+                  normalizedQuery.length === 0 &&
+                  collapsedSections.has(UNASSIGNED_SECTION_ID)
+                }
+                hasActivity={
+                  (attentionCountBySection.get(UNASSIGNED_SECTION_ID) ?? 0) > 0
+                }
+                theme={theme}
+                compact={layout.compact}
+                mutedTitle
+                projectDrag={projectDrag}
+                onToggle={() => toggleSection(UNASSIGNED_SECTION_ID)}
+              />
+
+              {!(
+                normalizedQuery.length === 0 &&
+                collapsedSections.has(UNASSIGNED_SECTION_ID)
+              ) ? (
+                <View style={styles.sectionBody}>
+                  {unassignedProjects.map((projectRef, projIdx) => (
+                    <ProjectGroupItem
+                      key={projectRef.key}
+                      sectionId={UNASSIGNED_SECTION_ID}
+                      projectRef={projectRef}
+                      workspaceRefs={
+                        workspacesByProjectKey.get(projectRef.key) ?? []
+                      }
+                      savedWorkspaceOrder={getSavedWorkspaceOrder(projectRef.key)}
+                      agentsByWorkspaceKey={agentsByWorkspaceKey}
+                      settings={category.values}
+                      theme={theme}
+                      compact={layout.compact}
+                      collapsed={
+                        normalizedQuery.length === 0 &&
+                        collapsedProjects.has(projectRef.key)
+                      }
+                      activeWorkspaceKey={activeWorkspaceKey}
+                      remoteHostLabel={
+                        showRemoteBadges &&
+                        primaryHostId &&
+                        projectRef.hostId !== primaryHostId
+                          ? hostLabelById.get(projectRef.hostId) ?? projectRef.hostId
+                          : null
+                      }
+                      accentColor={theme.colors.border}
+                      showTopDivider={projIdx > 0}
+                      drag={workspaceDrag}
+                      projectDrag={projectDrag}
+                      onToggleCollapse={toggleProject}
+                      onOpenWorkspace={handleOpenWorkspace}
+                      onEditWorkspace={setEditingWorkspace}
+                      onOpenWorkspaceInSplit={onOpenWorkspaceInSplit}
+                      onOpenProject={handleOpenProject}
+                      onManageProject={setAssignModalProject}
+                    />
+                  ))}
+
+                  {unassignedFallbackKeys.map((projectKey, fbIdx) => (
+                    <FallbackProjectGroupItem
+                      key={projectKey}
+                      sectionId={UNASSIGNED_SECTION_ID}
+                      projectKey={projectKey}
+                      workspaceRefs={workspacesByProjectKey.get(projectKey) ?? []}
+                      savedWorkspaceOrder={getSavedWorkspaceOrder(projectKey)}
+                      agentsByWorkspaceKey={agentsByWorkspaceKey}
+                      theme={theme}
+                      compact={layout.compact}
+                      collapsed={
+                        normalizedQuery.length === 0 &&
+                        collapsedProjects.has(projectKey)
+                      }
+                      activeWorkspaceKey={activeWorkspaceKey}
+                      hostLabelById={hostLabelById}
+                      primaryHostId={showRemoteBadges ? primaryHostId : null}
+                      accentColor={theme.colors.border}
+                      showTopDivider={unassignedProjects.length + fbIdx > 0}
+                      drag={workspaceDrag}
+                      projectDrag={projectDrag}
+                      onToggleCollapse={toggleProject}
+                      onOpenWorkspace={handleOpenWorkspace}
+                      onEditWorkspace={setEditingWorkspace}
+                      onOpenWorkspaceInSplit={onOpenWorkspaceInSplit}
+                      onOpenProject={handleOpenProject}
+                      onManageSyntheticProject={setAssignModalProject}
+                    />
+                  ))}
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+
+          {orphanAgents.length > 0 ? (
+            <View style={styles.sectionBlock}>
+              <SectionHeader
+                title={t("common.otherSessions")}
+                icon="Server"
+                iconColor={theme.colors.foregroundMuted}
+                count={orphanAgents.length}
+                isCollapsed={
+                  normalizedQuery.length === 0 &&
+                  collapsedSections.has("__orphan_agents__")
+                }
+                hasActivity={false}
+                theme={theme}
+                compact={layout.compact}
+                mutedTitle
+                onToggle={() => toggleSection("__orphan_agents__")}
+              />
+              {!(
+                normalizedQuery.length === 0 &&
+                collapsedSections.has("__orphan_agents__")
+              ) ? (
+                <View style={styles.sectionBody}>
+                  {orphanAgents.map((agentRef) => (
+                    <StandaloneAgentRow
+                      key={agentRef.key}
+                      agentRef={agentRef}
+                      theme={theme}
+                      compact={layout.compact}
+                      isActive={activeAgentKey === agentRef.key}
+                      hostLabel={
+                        hosts.length > 1
+                          ? hostLabelById.get(agentRef.hostId) ?? agentRef.hostId
+                          : null
+                      }
+                      onPress={handleOpenAgent}
+                      onEdit={setEditingAgent}
+                      onOpenInSplit={onOpenAgentInSplit}
+                    />
+                  ))}
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+
+          {inactiveHostsToShow.length > 0 ? (
+            <View style={styles.offlineHostsBlock}>
+              {inactiveHostsToShow.map((host) => (
+                <View
+                  key={host.serverId}
+                  style={[
+                    styles.offlineHostRow,
+                    {
+                      backgroundColor: theme.colors.surface1,
+                      borderColor: theme.colors.border,
+                    },
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.hostStatusDot,
+                      { backgroundColor: getHostStatusColor(host.status, theme) },
+                    ]}
+                  />
+                  <Icon name="Server" size={12} color={theme.colors.foregroundMuted} />
+                  <SidebarText
+                    numberOfLines={1}
+                    style={[styles.offlineHostName, { color: theme.colors.foregroundMuted }]}
+                  >
+                    {host.label}
+                  </SidebarText>
+                  <SidebarText
+                    style={[
+                      styles.offlineHostStatus,
+                      { color: theme.colors.foregroundMuted },
+                    ]}
+                  >
+                    {getHostStatusText(host.status, t)}
+                  </SidebarText>
+                </View>
+              ))}
+            </View>
+          ) : null}
+        </ScrollView>
+
+        <SectionModal
+          open={sectionModalOpen}
+          onOpenChange={(open) => {
+            setSectionModalOpen(open);
+            if (!open) {
+              setEditingSection(null);
+              setPendingAssignProject(null);
+            }
+          }}
+          theme={theme}
+          initialSection={editingSection}
+          saving={category.isSaving}
+          onSave={async (input) => {
+            if (editingSection) {
+              const ok = await category.updateSection(editingSection.id, input);
+              if (ok) {
+                setSectionModalOpen(false);
+                setEditingSection(null);
+              }
+              return;
+            }
+            const createdId = await category.addSection(input);
+            if (createdId) {
+              if (pendingAssignProject) {
+                await category.assignProject(
+                  {
+                    refKey: pendingAssignProject.ref.key,
+                    id: pendingAssignProject.ref.id,
+                  },
+                  { kind: "section", sectionId: createdId },
+                );
+                setPendingAssignProject(null);
+              }
+              setSectionModalOpen(false);
+            }
+          }}
+          onDelete={
+            editingSection
+              ? async (sectionId) => {
+                  const ok = await category.deleteSection(sectionId);
+                  if (ok) {
+                    setSectionModalOpen(false);
+                    setEditingSection(null);
+                  }
+                }
+              : undefined
+          }
+        />
+
+        <AssignProjectModal
+          open={assignModalProject !== null}
+          onOpenChange={(open) => {
+            if (!open) {
+              setAssignModalProject(null);
+            }
+          }}
+          theme={theme}
+          project={assignModalProject}
+          hostLabel={
+            assignModalProject &&
+            hosts.length > 1 &&
+            primaryHostId &&
+            assignModalProject.hostId !== primaryHostId
+              ? hostLabelById.get(assignModalProject.hostId) ?? assignModalProject.hostId
+              : null
+          }
+          settings={category.values}
+          saving={category.isSaving || deletingProject}
+          onSelectSection={async (sectionId) => {
+            if (!assignModalProject) {
+              return;
+            }
+            const ok = await category.assignProject(
+              {
+                refKey: assignModalProject.ref.key,
+                id: assignModalProject.ref.id,
+              },
+              { kind: "section", sectionId },
+            );
+            if (ok) {
+              setAssignModalProject(null);
+            }
+          }}
+          onClearAssignment={async () => {
+            if (!assignModalProject) {
+              return;
+            }
+            const ok = await category.assignProject(
+              {
+                refKey: assignModalProject.ref.key,
+                id: assignModalProject.ref.id,
+              },
+              { kind: "clear" },
+            );
+            if (ok) {
+              setAssignModalProject(null);
+            }
+          }}
+          onPinUnassigned={async () => {
+            if (!assignModalProject) {
+              return;
+            }
+            const ok = await category.assignProject(
+              {
+                refKey: assignModalProject.ref.key,
+                id: assignModalProject.ref.id,
+              },
+              { kind: "explicit-unassigned" },
+            );
+            if (ok) {
+              setAssignModalProject(null);
+            }
+          }}
+          onRequestNewSection={() => {
+            const target = assignModalProject;
+            setAssignModalProject(null);
+            setEditingSection(null);
+            setPendingAssignProject(target);
+            setSectionModalOpen(true);
+          }}
+          onRequestRename={
+            assignModalProject &&
+            (!primaryHostId || assignModalProject.hostId === primaryHostId)
+              ? () => {
+                  const target = assignModalProject;
+                  setAssignModalProject(null);
+                  setRenamingProject(target);
+                }
+              : undefined
+          }
+          onDeleteProject={
+            assignModalProject &&
+            (!primaryHostId || assignModalProject.hostId === primaryHostId)
+              ? async () => {
+                  const target = assignModalProject;
+                  setDeletingProject(true);
+                  try {
+                    const res = await deleteProjectRpc({
+                      projectId: target.ref.id,
+                      hostId: target.hostId,
+                    });
+                    if (!res.ok) {
+                      toast.error(
+                        res.error === "REMOTE_UNSUPPORTED"
+                          ? t("toast.remoteProjectDeleteUnsupported")
+                          : res.error ?? t("toast.projectRemoveFailed"),
+                      );
+                      return;
+                    }
+                    await category.assignProject(
+                      { refKey: target.ref.key, id: target.ref.id },
+                      { kind: "clear" },
+                    );
+                    toast.show(
+                      t("toast.projectRemoved", { name: target.displayName }),
+                      {
+                        variant: "success",
+                        durationMs: 2500,
+                      },
+                    );
+                    setAssignModalProject(null);
+                  } catch (err) {
+                    toast.error(
+                      err instanceof Error
+                        ? err.message
+                        : t("toast.projectRemoveFailed"),
+                    );
+                  } finally {
+                    setDeletingProject(false);
+                  }
+                }
+              : undefined
+          }
+        />
+
+        <ProjectRenameModal
+          open={renamingProject !== null}
+          onOpenChange={(open) => {
+            if (!open) {
+              setRenamingProject(null);
+            }
+          }}
+          theme={theme}
+          project={renamingProject}
+        />
+
+        <WorkspaceActionsModal
+          open={editingWorkspace !== null}
+          onOpenChange={(open) => {
+            if (!open) {
+              setEditingWorkspace(null);
+            }
+          }}
+          theme={theme}
+          workspace={editingWorkspace}
+          onOpenInSplit={editingWorkspace && editingWorkspaceAgent && onOpenWorkspaceInSplit
+            ? () => onOpenWorkspaceInSplit(editingWorkspace, editingWorkspaceAgent)
+            : undefined}
+        />
+
+        <AgentActionsModal
+          open={editingAgent !== null}
+          onOpenChange={(open) => {
+            if (!open) {
+              setEditingAgent(null);
+            }
+          }}
+          theme={theme}
+          agent={editingAgent}
+          onOpenInSplit={editingAgent && onOpenAgentInSplit
+            ? () => onOpenAgentInSplit(editingAgent)
+            : undefined}
+          canRename={
+            !editingAgent ||
+            !primaryHostId ||
+            editingAgent.hostId === primaryHostId
+          }
+        />
+      </View>
+    );
+  };
+}
+
+const styles = StyleSheet.create({
+  noSelect: {
+    userSelect: "none",
+  },
+  root: {
+    flex: 1,
+  },
+  toolbar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    gap: 6,
+  },
+  addSectionGhost: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 6,
+  },
+  addSectionText: {
+    fontSize: 12,
+    fontWeight: "500",
+  },
+  toolbarRight: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+  },
+  toolbarIconBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: 6,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  hostBar: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  hostBarContent: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+  },
+  hostChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  hostStatusDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  hostChipText: {
+    fontSize: 11,
+    lineHeight: 14,
+    maxWidth: 110,
+  },
+  hostChipCount: {
+    fontSize: 11,
+    lineHeight: 14,
+    fontWeight: "500",
+    opacity: 0.7,
+    fontVariant: ["tabular-nums"],
+  },
+  searchContainer: {
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  searchInput: {
+    borderWidth: 1,
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    fontSize: 12,
+  },
+  scroll: {
+    flex: 1,
+  },
+  scrollContent: {
+    paddingHorizontal: 8,
+    paddingVertical: 8,
+    gap: 12,
+  },
+  sectionBlock: {
+    gap: 6,
+  },
+  sectionHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderRadius: 7,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 4,
+  },
+  sectionHeaderLeft: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  sectionIconBadge: {
+    width: 19,
+    height: 19,
+    borderRadius: 5,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  sectionTitle: {
+    fontSize: 12,
+    fontWeight: "700",
+    letterSpacing: 0.2,
+    flexShrink: 1,
+  },
+  sectionCountBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 999,
+  },
+  sectionCountText: {
+    fontSize: 10,
+    fontWeight: "700",
+  },
+  sectionActivityDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  sectionBody: {
+    paddingLeft: 4,
+    gap: 6,
+  },
+  emptySectionBox: {
+    paddingLeft: 14,
+    paddingRight: 8,
+    paddingVertical: 4,
+  },
+  emptySectionText: {
+    fontSize: 11,
+  },
+  projectBlock: {
+    gap: 2,
+    position: "relative",
+  },
+  projectHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+    borderRadius: 6,
+    gap: 4,
+  },
+  projectLeft: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    minWidth: 0,
+  },
+  projectName: {
+    fontSize: 13,
+    fontWeight: "600",
+    flexShrink: 1,
+  },
+  remoteHostPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 4,
+    maxWidth: 92,
+  },
+  remoteHostPillText: {
+    fontSize: 9.5,
+    fontWeight: "500",
+    flexShrink: 1,
+  },
+  autoBadge: {
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+    borderRadius: 4,
+  },
+  autoBadgeText: {
+    fontSize: 9,
+    fontWeight: "600",
+  },
+  projectRight: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 1,
+  },
+  projectCount: {
+    fontSize: 10.5,
+    paddingHorizontal: 4,
+  },
+  rowActionBtn: {
+    width: 22,
+    height: 22,
+    borderRadius: 5,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  workspaceList: {
+    marginLeft: 11.5,
+    paddingLeft: 11,
+    borderLeftWidth: 1,
+    gap: 2,
+  },
+  workspaceRowOuter: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 3.5,
+    borderRadius: 6,
+    position: "relative",
+  },
+  dropIndicatorTop: {
+    position: "absolute",
+    top: -1,
+    left: 6,
+    right: 6,
+    height: 2,
+    borderRadius: 1,
+    zIndex: 10,
+  },
+  dropIndicatorBottom: {
+    position: "absolute",
+    bottom: -1,
+    left: 6,
+    right: 6,
+    height: 2,
+    borderRadius: 1,
+    zIndex: 10,
+  },
+  workspaceMainPress: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    minWidth: 0,
+    paddingVertical: 2,
+  },
+  leadingIconSlot: {
+    width: 15,
+    height: 15,
+    alignItems: "center",
+    justifyContent: "center",
+    position: "relative",
+  },
+  statusOverlayDot: {
+    position: "absolute",
+    right: -2,
+    bottom: -2,
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    borderWidth: 1.5,
+  },
+  workspaceContent: {
+    flex: 1,
+    minWidth: 0,
+    gap: 1.5,
+  },
+  workspaceTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+  },
+  workspaceTitle: {
+    fontSize: 12.5,
+    flexShrink: 1,
+  },
+  agentCountPill: {
+    paddingHorizontal: 4,
+    paddingVertical: 0.5,
+    borderRadius: 4,
+  },
+  agentCountText: {
+    fontSize: 9.5,
+    fontWeight: "600",
+  },
+  workspaceMetaRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    minWidth: 0,
+  },
+  branchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    flexShrink: 1,
+  },
+  inlineHostRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    flexShrink: 1,
+  },
+  metaText: {
+    fontSize: 11,
+    flexShrink: 1,
+  },
+  diffRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+  },
+  diffText: {
+    fontSize: 10.5,
+    fontWeight: "600",
+  },
+  workspaceTrailing: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    gap: 2,
+    flexShrink: 0,
+  },
+  trailingMeta: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+  },
+  timeText: {
+    fontSize: 10.5,
+  },
+  emptyProjectRow: {
+    paddingLeft: 6,
+    paddingVertical: 4,
+  },
+  emptyProjectText: {
+    fontSize: 11,
+  },
+  offlineHostsBlock: {
+    paddingTop: 6,
+    paddingHorizontal: 4,
+    gap: 4,
+  },
+  offlineHostRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderRadius: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  offlineHostName: {
+    flex: 1,
+    fontSize: 11.5,
+    fontWeight: "500",
+  },
+  offlineHostStatus: {
+    fontSize: 10.5,
+  },
+});

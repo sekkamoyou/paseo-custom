@@ -1,0 +1,8 @@
+{
+  "id": "split-view",
+  "name": "Split View",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.20.2"
+  }
+}
