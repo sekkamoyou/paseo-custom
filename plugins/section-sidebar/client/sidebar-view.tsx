@@ -26,12 +26,17 @@ import {
 import { Icon, ProviderIcon, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Animated,
+  Easing,
+  Platform,
   type PointerEvent,
   Pressable,
+  type StyleProp,
   StyleSheet,
   Text,
   type TextProps,
   View,
+  type ViewStyle,
 } from "react-native";
 import {
   type CategorySection,
@@ -566,6 +571,46 @@ function compareAgents(a: PluginAgentSnapshot, b: PluginAgentSnapshot): number {
   return b.lastActivityAt.localeCompare(a.lastActivityAt);
 }
 
+function isLightHexOrRgb(color: string): boolean {
+  const trimmed = color.trim();
+  const hexMatch = trimmed.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  let r: number | null = null;
+  let g: number | null = null;
+  let b: number | null = null;
+  if (hexMatch?.[1]) {
+    const hex = hexMatch[1];
+    if (hex.length === 3) {
+      r = Number.parseInt(hex[0]! + hex[0]!, 16);
+      g = Number.parseInt(hex[1]! + hex[1]!, 16);
+      b = Number.parseInt(hex[2]! + hex[2]!, 16);
+    } else {
+      r = Number.parseInt(hex.slice(0, 2), 16);
+      g = Number.parseInt(hex.slice(2, 4), 16);
+      b = Number.parseInt(hex.slice(4, 6), 16);
+    }
+  } else {
+    const rgbMatch = trimmed.match(
+      /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i,
+    );
+    if (rgbMatch) {
+      r = Number(rgbMatch[1]);
+      g = Number(rgbMatch[2]);
+      b = Number(rgbMatch[3]);
+    }
+  }
+  if (r === null || g === null || b === null) {
+    return false;
+  }
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance >= 0.55;
+}
+
+function getRunningColor(theme: PluginTheme): string {
+  // Distinct blue hue so running sessions stand out cleanly from green "done",
+  // amber "needs_input", and red "failed" states on both dark and light themes.
+  return isLightHexOrRgb(theme.colors.surface0) ? "#0284c7" : "#38bdf8";
+}
+
 function getIndicatorColor(indicator: WorkspaceIndicator, theme: PluginTheme): string {
   switch (indicator) {
     case "needs_input":
@@ -574,10 +619,103 @@ function getIndicatorColor(indicator: WorkspaceIndicator, theme: PluginTheme): s
     case "failed":
       return theme.colors.statusDanger;
     case "running":
-      return theme.colors.accent;
+      return getRunningColor(theme);
     case "done":
       return theme.colors.statusSuccess;
   }
+}
+
+function RunningSpinner({ size, color }: { size: number; color: string }) {
+  const spin = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    spin.setValue(0);
+    const loop = Animated.loop(
+      Animated.timing(spin, {
+        toValue: 1,
+        duration: 950,
+        easing: Easing.linear,
+        useNativeDriver: Platform.OS !== "web",
+      }),
+    );
+    loop.start();
+    return () => {
+      loop.stop();
+    };
+  }, [spin]);
+
+  const rotate = spin.interpolate({
+    inputRange: [0, 1],
+    outputRange: ["0deg", "360deg"],
+  });
+
+  return (
+    <Animated.View
+      style={{
+        width: size,
+        height: size,
+        alignItems: "center",
+        justifyContent: "center",
+        transform: [{ rotate }],
+      }}
+    >
+      <Icon name="Loader" size={size} color={color} />
+    </Animated.View>
+  );
+}
+
+function PulsingDot({
+  size,
+  color,
+  borderColor,
+  style,
+}: {
+  size: number;
+  color: string;
+  borderColor?: string;
+  style?: StyleProp<ViewStyle>;
+}) {
+  const pulse = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    pulse.setValue(1);
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, {
+          toValue: 0.35,
+          duration: 750,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: Platform.OS !== "web",
+        }),
+        Animated.timing(pulse, {
+          toValue: 1,
+          duration: 750,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: Platform.OS !== "web",
+        }),
+      ]),
+    );
+    loop.start();
+    return () => {
+      loop.stop();
+    };
+  }, [pulse]);
+
+  return (
+    <Animated.View
+      style={[
+        style,
+        {
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          backgroundColor: color,
+          opacity: pulse,
+        },
+        borderColor ? { borderColor } : null,
+      ]}
+    />
+  );
 }
 
 function getHostStatusColor(status: PluginHostSummary["status"], theme: PluginTheme): string {
@@ -664,7 +802,14 @@ function WorkspaceLeadingIcon({
           size={14}
           color={theme.colors.foregroundMuted}
         />
-        {workspace.indicator !== "done" ? (
+        {workspace.indicator === "running" ? (
+          <PulsingDot
+            size={7}
+            color={indicatorColor}
+            borderColor={theme.colors.surface0}
+            style={styles.statusOverlayDot}
+          />
+        ) : workspace.indicator !== "done" ? (
           <View
             style={[
               styles.statusOverlayDot,
@@ -695,7 +840,7 @@ function WorkspaceLeadingIcon({
     case "running":
       return (
         <View style={styles.leadingIconSlot}>
-          <Icon name="Loader" size={14} color={theme.colors.accent} />
+          <RunningSpinner size={14} color={indicatorColor} />
         </View>
       );
     case "attention":
@@ -920,9 +1065,25 @@ function WorkspaceRowItem({
           hasMultipleAgents ? (
             <View style={styles.workspaceMetaRow}>
               {workspace.indicatorLabel ? (
-                <SidebarText numberOfLines={1} style={[styles.metaText, { color: indicatorColor }]}>
-                  {workspace.indicatorLabel}
-                </SidebarText>
+                workspace.indicator === "running" ? (
+                  <View style={styles.runningStatusRow}>
+                    <RunningSpinner size={10} color={indicatorColor} />
+                    <SidebarText
+                      numberOfLines={1}
+                      style={[
+                        styles.metaText,
+                        styles.runningMetaText,
+                        { color: indicatorColor },
+                      ]}
+                    >
+                      {workspace.indicatorLabel}
+                    </SidebarText>
+                  </View>
+                ) : (
+                  <SidebarText numberOfLines={1} style={[styles.metaText, { color: indicatorColor }]}>
+                    {workspace.indicatorLabel}
+                  </SidebarText>
+                )
               ) : null}
               {hasMultipleAgents ? (
                 <View style={[styles.agentCountPill, { backgroundColor: theme.colors.surface2 }]}>
@@ -1048,14 +1209,15 @@ function StandaloneAgentRow({
 
   const label = agent.title?.trim() || agent.cwd.split("/").pop() || agent.id;
   const relTime = formatRelativeTime(agent.lastActivityAt, t);
-  const dotColor =
-    agent.status === "running" || agent.status === "initializing"
-      ? theme.colors.accent
-      : agent.status === "error"
-        ? theme.colors.statusDanger
-        : agent.requiresAttention
-          ? theme.colors.statusWarning
-          : null;
+  const isAgentRunning =
+    agent.status === "running" || agent.status === "initializing";
+  const dotColor = isAgentRunning
+    ? getRunningColor(theme)
+    : agent.status === "error"
+      ? theme.colors.statusDanger
+      : agent.requiresAttention
+        ? theme.colors.statusWarning
+        : null;
   const showActions = compact || hovered;
 
   return (
@@ -1092,12 +1254,21 @@ function StandaloneAgentRow({
             color={theme.colors.foregroundMuted}
           />
           {dotColor ? (
-            <View
-              style={[
-                styles.statusOverlayDot,
-                { backgroundColor: dotColor, borderColor: theme.colors.surface0 },
-              ]}
-            />
+            isAgentRunning ? (
+              <PulsingDot
+                size={7}
+                color={dotColor}
+                borderColor={theme.colors.surface0}
+                style={styles.statusOverlayDot}
+              />
+            ) : (
+              <View
+                style={[
+                  styles.statusOverlayDot,
+                  { backgroundColor: dotColor, borderColor: theme.colors.surface0 },
+                ]}
+              />
+            )
           ) : null}
         </View>
         <View style={styles.workspaceContent}>
@@ -1172,6 +1343,7 @@ interface ProjectGroupItemProps {
   theme: PluginTheme;
   compact: boolean;
   collapsed: boolean;
+  runningCount: number;
   activeWorkspaceKey: string | null;
   remoteHostLabel: string | null;
   accentColor: string;
@@ -1196,6 +1368,7 @@ function ProjectGroupItem({
   theme,
   compact,
   collapsed,
+  runningCount,
   activeWorkspaceKey,
   remoteHostLabel,
   accentColor,
@@ -1350,6 +1523,13 @@ function ProjectGroupItem({
           >
             {project.displayName}
           </SidebarText>
+          {collapsed && runningCount > 0 ? (
+            <PulsingDot
+              size={6}
+              color={getRunningColor(theme)}
+              style={styles.projectRunningDot}
+            />
+          ) : null}
           {remoteHostLabel ? (
             <View style={[styles.remoteHostPill, { backgroundColor: theme.colors.surface2 }]}>
               <Icon name="Server" size={9} color={theme.colors.foregroundMuted} />
@@ -1479,6 +1659,7 @@ interface FallbackProjectGroupItemProps {
   theme: PluginTheme;
   compact: boolean;
   collapsed: boolean;
+  runningCount: number;
   activeWorkspaceKey: string | null;
   hostLabelById: ReadonlyMap<string, string>;
   primaryHostId: string | null;
@@ -1503,6 +1684,7 @@ function FallbackProjectGroupItem({
   theme,
   compact,
   collapsed,
+  runningCount,
   activeWorkspaceKey,
   hostLabelById,
   primaryHostId,
@@ -1663,6 +1845,13 @@ function FallbackProjectGroupItem({
           >
             {syntheticProject.displayName}
           </SidebarText>
+          {collapsed && runningCount > 0 ? (
+            <PulsingDot
+              size={6}
+              color={getRunningColor(theme)}
+              style={styles.projectRunningDot}
+            />
+          ) : null}
           {remoteHostLabel ? (
             <View style={[styles.remoteHostPill, { backgroundColor: theme.colors.surface2 }]}>
               <Icon name="Server" size={9} color={theme.colors.foregroundMuted} />
@@ -1886,8 +2075,10 @@ function SectionHeader({
           </SidebarText>
         </View>
         {isCollapsed && hasActivity ? (
-          <View
-            style={[styles.sectionActivityDot, { backgroundColor: theme.colors.accent }]}
+          <PulsingDot
+            size={6}
+            color={getRunningColor(theme)}
+            style={styles.sectionActivityDot}
           />
         ) : null}
       </Pressable>
@@ -2123,6 +2314,20 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
       }
       return map;
     }, [activeAttentionBySection]);
+
+    const runningByProject = useWorkspaces({
+      hosts: activeHostFilter,
+      where: (workspace) => !workspace.background && workspace.indicator === "running",
+      groupBy: (workspace) => workspace.project.key,
+    });
+
+    const runningCountByProjectKey = useMemo(() => {
+      const map = new Map<string, number>();
+      for (const group of runningByProject) {
+        map.set(group.key, group.items.length);
+      }
+      return map;
+    }, [runningByProject]);
 
     const projectGroupsBySection = useProjects({
       hosts: activeHostFilter,
@@ -2606,6 +2811,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                             normalizedQuery.length === 0 &&
                             collapsedProjects.has(projectRef.key)
                           }
+                          runningCount={runningCountByProjectKey.get(projectRef.key) ?? 0}
                           activeWorkspaceKey={activeWorkspaceKey}
                           remoteHostLabel={
                             showRemoteBadges &&
@@ -2641,6 +2847,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                             normalizedQuery.length === 0 &&
                             collapsedProjects.has(projectKey)
                           }
+                          runningCount={runningCountByProjectKey.get(projectKey) ?? 0}
                           activeWorkspaceKey={activeWorkspaceKey}
                           hostLabelById={hostLabelById}
                           primaryHostId={showRemoteBadges ? primaryHostId : null}
@@ -2725,6 +2932,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                         normalizedQuery.length === 0 &&
                         collapsedProjects.has(projectRef.key)
                       }
+                      runningCount={runningCountByProjectKey.get(projectRef.key) ?? 0}
                       activeWorkspaceKey={activeWorkspaceKey}
                       remoteHostLabel={
                         showRemoteBadges &&
@@ -2760,6 +2968,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                         normalizedQuery.length === 0 &&
                         collapsedProjects.has(projectKey)
                       }
+                      runningCount={runningCountByProjectKey.get(projectKey) ?? 0}
                       activeWorkspaceKey={activeWorkspaceKey}
                       hostLabelById={hostLabelById}
                       primaryHostId={showRemoteBadges ? primaryHostId : null}
@@ -3292,6 +3501,9 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
     paddingHorizontal: 4,
   },
+  projectRunningDot: {
+    flexShrink: 0,
+  },
   rowActionBtn: {
     width: 22,
     height: 22,
@@ -3400,6 +3612,15 @@ const styles = StyleSheet.create({
   metaText: {
     fontSize: 11,
     flexShrink: 1,
+  },
+  runningStatusRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    flexShrink: 1,
+  },
+  runningMetaText: {
+    fontWeight: "600",
   },
   diffRow: {
     flexDirection: "row",
