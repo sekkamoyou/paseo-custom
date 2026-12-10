@@ -2985,8 +2985,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
             setSectionModalOpen(true);
           }}
           onRequestRename={
-            assignModalProject &&
-            (!primaryHostId || assignModalProject.hostId === primaryHostId)
+            assignModalProject
               ? () => {
                   const target = assignModalProject;
                   setAssignModalProject(null);
@@ -2995,8 +2994,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
               : undefined
           }
           onDeleteProject={
-            assignModalProject &&
-            (!primaryHostId || assignModalProject.hostId === primaryHostId)
+            assignModalProject
               ? async () => {
                   const target = assignModalProject;
                   setDeletingProject(true);
@@ -3076,11 +3074,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
           onOpenInSplit={editingAgent && onOpenAgentInSplit
             ? () => onOpenAgentInSplit(editingAgent)
             : undefined}
-          canRename={
-            !editingAgent ||
-            !primaryHostId ||
-            editingAgent.hostId === primaryHostId
-          }
+          canRename
         />
       </View>
     );

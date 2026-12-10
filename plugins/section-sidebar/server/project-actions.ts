@@ -466,13 +466,95 @@ async function resolvePaseoBinary(): Promise<string> {
   return "paseo";
 }
 
+async function findRemoteHostConnection(hostId?: string): Promise<string | null> {
+  if (!hostId) {
+    return null;
+  }
+  const paseoHome = process.env.PASEO_HOME || path.join(homedir(), ".paseo");
+  try {
+    const raw = await readFile(path.join(paseoHome, "hosts.json"), "utf8");
+    const list = JSON.parse(raw) as Array<{
+      serverId?: string;
+      registrationId?: string;
+      connection?: string;
+      enabled?: boolean;
+    }>;
+    if (!Array.isArray(list)) {
+      return null;
+    }
+    const found = list.find(
+      (item) =>
+        item &&
+        item.enabled !== false &&
+        typeof item.connection === "string" &&
+        item.connection.trim().length > 0 &&
+        (item.serverId === hostId || item.registrationId === hostId),
+    );
+    return found?.connection?.trim() ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveProjectCliHostArgs(
+  projectId: string,
+  hostId?: string,
+): Promise<
+  { supported: true; hostArgs: string[]; isRemote: boolean } | { supported: false }
+> {
+  const ownership = await isOwnedByLocalDaemon(projectId, hostId);
+  if (ownership.local) {
+    return { supported: true, hostArgs: [], isRemote: false };
+  }
+  const remoteConnection = await findRemoteHostConnection(hostId);
+  if (remoteConnection) {
+    return { supported: true, hostArgs: ["--host", remoteConnection], isRemote: true };
+  }
+  return { supported: false };
+}
+
+async function resolveAgentCliHostArgs(
+  hostId?: string,
+): Promise<
+  { supported: true; hostArgs: string[]; isRemote: boolean } | { supported: false }
+> {
+  const localServerId = await getLocalServerId();
+  if (!hostId || !localServerId || hostId === localServerId) {
+    return { supported: true, hostArgs: [], isRemote: false };
+  }
+  const remoteConnection = await findRemoteHostConnection(hostId);
+  if (remoteConnection) {
+    return { supported: true, hostArgs: ["--host", remoteConnection], isRemote: true };
+  }
+  return { supported: false };
+}
+
+function sanitizeCliError(err: unknown, fallback: string): string {
+  const execErr = err as { stderr?: string; message?: string } | null;
+  const rawStderr = typeof execErr?.stderr === "string" ? execErr.stderr.trim() : "";
+  const candidate =
+    rawStderr
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean) ??
+    (err instanceof Error ? err.message : "");
+  if (!candidate) {
+    return fallback;
+  }
+  const sanitized = candidate
+    .replace(/--host\s+\S+/g, "--host <redacted>")
+    .replace(/(?:https?|wss?|paseo|relay):\/\/\S+/gi, "<redacted>")
+    .trim();
+  return sanitized || fallback;
+}
+
 export async function renameProject({
   projectId,
   customName,
   hostId,
 }: RpcInput<typeof projectRenameRpc>): Promise<{ ok: boolean; error: string | null }> {
-  const ownership = await isOwnedByLocalDaemon(projectId, hostId);
-  if (!ownership.local) {
+  const target = await resolveProjectCliHostArgs(projectId, hostId);
+  if (!target.supported) {
     return {
       ok: false,
       error: "REMOTE_UNSUPPORTED",
@@ -482,15 +564,17 @@ export async function renameProject({
   const bin = await resolvePaseoBinary();
   const trimmed = customName?.trim() ?? "";
   const args = trimmed
-    ? ["project", "rename", projectId, trimmed]
-    : ["project", "rename", projectId, "--reset"];
+    ? ["project", "rename", ...target.hostArgs, projectId, trimmed]
+    : ["project", "rename", ...target.hostArgs, projectId, "--reset"];
 
   try {
-    await execFileAsync(bin, args, { timeout: 10_000 });
+    await execFileAsync(bin, args, { timeout: target.isRemote ? 20_000 : 10_000 });
     return { ok: true, error: null };
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to rename project.";
-    return { ok: false, error: message };
+    return {
+      ok: false,
+      error: sanitizeCliError(err, "Failed to rename project."),
+    };
   }
 }
 
@@ -498,8 +582,8 @@ export async function deleteProject({
   projectId,
   hostId,
 }: RpcInput<typeof projectDeleteRpc>): Promise<{ ok: boolean; error: string | null }> {
-  const ownership = await isOwnedByLocalDaemon(projectId, hostId);
-  if (!ownership.local) {
+  const target = await resolveProjectCliHostArgs(projectId, hostId);
+  if (!target.supported) {
     return {
       ok: false,
       error: "REMOTE_UNSUPPORTED",
@@ -508,11 +592,15 @@ export async function deleteProject({
 
   const bin = await resolvePaseoBinary();
   try {
-    await execFileAsync(bin, ["project", "delete", projectId], { timeout: 15_000 });
+    await execFileAsync(bin, ["project", "delete", ...target.hostArgs, projectId], {
+      timeout: target.isRemote ? 25_000 : 15_000,
+    });
     return { ok: true, error: null };
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to remove project.";
-    return { ok: false, error: message };
+    return {
+      ok: false,
+      error: sanitizeCliError(err, "Failed to remove project."),
+    };
   }
 }
 
@@ -521,8 +609,8 @@ export async function renameAgent({
   name,
   hostId,
 }: RpcInput<typeof agentRenameRpc>): Promise<{ ok: boolean; error: string | null }> {
-  const localServerId = await getLocalServerId();
-  if (hostId && localServerId && hostId !== localServerId) {
+  const target = await resolveAgentCliHostArgs(hostId);
+  if (!target.supported) {
     return {
       ok: false,
       error: "REMOTE_UNSUPPORTED",
@@ -536,12 +624,18 @@ export async function renameAgent({
 
   const bin = await resolvePaseoBinary();
   try {
-    await execFileAsync(bin, ["agent", "update", agentId, "--name", trimmed], {
-      timeout: 10_000,
-    });
+    await execFileAsync(
+      bin,
+      ["agent", "update", ...target.hostArgs, agentId, "--name", trimmed],
+      {
+        timeout: target.isRemote ? 20_000 : 10_000,
+      },
+    );
     return { ok: true, error: null };
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to rename session.";
-    return { ok: false, error: message };
+    return {
+      ok: false,
+      error: sanitizeCliError(err, "Failed to rename session."),
+    };
   }
 }
