@@ -52,10 +52,15 @@ paseo plugin enable split-view
 
 ## アップデート
 
+GitHub ソース (`git:sekkamoyou/paseo-custom:...`) からインストールしたプラグインは、新しいコミットやリリースタグ (`<plugin-id>-vX.Y.Z`) がプッシュされると **Settings → Plugins** または CLI から自動的に更新を検出します：
+
 ```bash
+paseo plugin update --check --all
 paseo plugin update section-sidebar
 paseo plugin update split-view
 ```
+
+ローカルディレクトリからインストールしている場合は `paseo plugin reload <plugin-id>` で即時反映できます。変更履歴は [CHANGELOG.md](./CHANGELOG.md) を参照してください。
 
 ## 開発
 

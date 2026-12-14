@@ -52,10 +52,15 @@ After enabling `section-sidebar`, select **Section Sidebar** (**섹션 사이드
 
 ## Updating
 
+Plugins installed from GitHub (`git:sekkamoyou/paseo-custom:...`) automatically detect new commits and release tags (`<plugin-id>-vX.Y.Z`) in **Settings → Plugins** or via CLI:
+
 ```bash
+paseo plugin update --check --all
 paseo plugin update section-sidebar
 paseo plugin update split-view
 ```
+
+Local directory installs are updated directly with `paseo plugin reload <plugin-id>`. See [CHANGELOG.md](./CHANGELOG.md) for release history.
 
 ## Development
 
