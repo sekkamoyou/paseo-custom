@@ -528,15 +528,16 @@ function useProjectDragController(
   );
 }
 
-const INDICATOR_PRIORITY: Record<WorkspaceIndicator, number> = {
+const INDICATOR_PRIORITY: Record<string, number> = {
   needs_input: 0,
   failed: 1,
   running: 2,
   attention: 3,
-  done: 4,
+  waiting: 4,
+  done: 5,
 };
 
-const AGENT_STATUS_PRIORITY: Record<PluginAgentSnapshot["status"], number> = {
+const AGENT_STATUS_PRIORITY: Record<string, number> = {
   running: 0,
   initializing: 1,
   error: 2,
@@ -548,7 +549,8 @@ function compareWorkspaces(a: PluginWorkspaceSnapshot, b: PluginWorkspaceSnapsho
   if (Boolean(a.pinnedAt) !== Boolean(b.pinnedAt)) {
     return a.pinnedAt ? -1 : 1;
   }
-  const priorityDiff = INDICATOR_PRIORITY[a.indicator] - INDICATOR_PRIORITY[b.indicator];
+  const priorityDiff =
+    (INDICATOR_PRIORITY[a.indicator] ?? 5) - (INDICATOR_PRIORITY[b.indicator] ?? 5);
   if (priorityDiff !== 0) {
     return priorityDiff;
   }
@@ -564,7 +566,8 @@ function compareAgents(a: PluginAgentSnapshot, b: PluginAgentSnapshot): number {
   if (a.requiresAttention !== b.requiresAttention) {
     return a.requiresAttention ? -1 : 1;
   }
-  const statusDiff = AGENT_STATUS_PRIORITY[a.status] - AGENT_STATUS_PRIORITY[b.status];
+  const statusDiff =
+    (AGENT_STATUS_PRIORITY[a.status] ?? 4) - (AGENT_STATUS_PRIORITY[b.status] ?? 4);
   if (statusDiff !== 0) {
     return statusDiff;
   }
@@ -611,7 +614,10 @@ function getRunningColor(theme: PluginTheme): string {
   return isLightHexOrRgb(theme.colors.surface0) ? "#0284c7" : "#38bdf8";
 }
 
-function getIndicatorColor(indicator: WorkspaceIndicator, theme: PluginTheme): string {
+function getIndicatorColor(
+  indicator: WorkspaceIndicator | string,
+  theme: PluginTheme,
+): string {
   switch (indicator) {
     case "needs_input":
     case "attention":
@@ -622,6 +628,9 @@ function getIndicatorColor(indicator: WorkspaceIndicator, theme: PluginTheme): s
       return getRunningColor(theme);
     case "done":
       return theme.colors.statusSuccess;
+    case "waiting":
+    default:
+      return theme.colors.foregroundMuted;
   }
 }
 
@@ -824,7 +833,7 @@ function WorkspaceLeadingIcon({
     );
   }
 
-  switch (workspace.indicator) {
+  switch (workspace.indicator as string) {
     case "needs_input":
       return (
         <View style={styles.leadingIconSlot}>
@@ -849,7 +858,14 @@ function WorkspaceLeadingIcon({
           <Icon name="CircleDot" size={14} color={theme.colors.statusWarning} />
         </View>
       );
+    case "waiting":
+      return (
+        <View style={styles.leadingIconSlot}>
+          <Icon name="Clock" size={13} color={theme.colors.foregroundMuted} />
+        </View>
+      );
     case "done":
+    default:
       return (
         <View style={styles.leadingIconSlot}>
           <Icon
@@ -2293,7 +2309,13 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
 
     const activeAttentionBySection = useWorkspaces({
       hosts: activeHostFilter,
-      where: (workspace) => !workspace.background && workspace.indicator !== "done",
+      where: (workspace) => {
+        if (workspace.background) {
+          return false;
+        }
+        const indicator = workspace.indicator as string;
+        return indicator !== "done" && indicator !== "waiting";
+      },
       groupBy: (workspace) => {
         const resolved = resolveProjectSection(
           {
