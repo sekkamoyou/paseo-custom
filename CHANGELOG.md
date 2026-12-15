@@ -18,3 +18,9 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 
 ### `0.1.0` (2026-12-09)
 - Initial release supporting native side-by-side workspace panes from the Command Center, default sidebar, and optional `section-sidebar` runtime bridge with EN/KO/JA localization.
+
+## `generative-ui`
+
+### `0.1.0` (2026-12-15)
+- Initial release enabling any Paseo LLM provider to render visual Generative UI widgets (inline SVG diagrams, charts, gauges, calculators, sliders, simulators, and live previews) directly inside chat replies using `generative-ui` code blocks and Paseo's sandboxed `HtmlFrame`.
+- Off by default with zero prompt or tool injection when disabled; configurable per chat via the composer toggle or the native `Generative UI` pill above the input box (colored icon when on, muted monochrome when off) with automatic idle-session reload, plus global defaults in plugin settings and EN/KO/JA localization.
