@@ -227,6 +227,102 @@ export function formatShortPath(rootPath: string): string {
   return normalized.replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, "~");
 }
 
+export interface BaseDirectoryGroupInput {
+  readonly hostId: string;
+  readonly parentDirectory: string;
+  readonly count: number;
+}
+
+export function formatBaseDirectorySuggestion(parentDirectory: string): string {
+  const short = formatShortPath(parentDirectory);
+  if (!short) {
+    return "";
+  }
+  return short.endsWith("/") ? short : `${short}/`;
+}
+
+export function deriveBaseDirectorySuggestionsFromGroups(
+  groups: readonly BaseDirectoryGroupInput[],
+  maxPerHost = 4,
+): Map<string, string[]> {
+  const countsByHost = new Map<string, Map<string, number>>();
+  for (const group of groups) {
+    if (!group.hostId) {
+      continue;
+    }
+    const normalizedParent = normalizePathForMatch(group.parentDirectory);
+    if (!normalizedParent || normalizedParent === "/") {
+      continue;
+    }
+    let hostCounts = countsByHost.get(group.hostId);
+    if (!hostCounts) {
+      hostCounts = new Map<string, number>();
+      countsByHost.set(group.hostId, hostCounts);
+    }
+    hostCounts.set(
+      normalizedParent,
+      (hostCounts.get(normalizedParent) ?? 0) + Math.max(1, group.count),
+    );
+  }
+
+  const suggestionsByHost = new Map<string, string[]>();
+  for (const [hostId, hostCounts] of countsByHost) {
+    const sorted = Array.from(hostCounts.entries()).sort((a, b) => {
+      if (b[1] !== a[1]) {
+        return b[1] - a[1];
+      }
+      return formatShortPath(a[0]).localeCompare(formatShortPath(b[0]));
+    });
+    const suggestions: string[] = [];
+    for (const [directory] of sorted) {
+      const formatted = formatBaseDirectorySuggestion(directory);
+      if (!formatted || suggestions.includes(formatted)) {
+        continue;
+      }
+      suggestions.push(formatted);
+      if (suggestions.length >= maxPerHost) {
+        break;
+      }
+    }
+    if (suggestions.length > 0) {
+      suggestionsByHost.set(hostId, suggestions);
+    }
+  }
+  return suggestionsByHost;
+}
+
+export function deriveBaseDirectorySuggestions(
+  projects: readonly { readonly hostId: string; readonly rootPath: string }[],
+  maxPerHost = 4,
+): Map<string, string[]> {
+  const countsByHost = new Map<string, Map<string, number>>();
+  for (const project of projects) {
+    if (!project.hostId || !project.rootPath) {
+      continue;
+    }
+    const normalizedParent = normalizePathForMatch(
+      extractParentDirectory(project.rootPath),
+    );
+    if (!normalizedParent || normalizedParent === "/") {
+      continue;
+    }
+    let hostCounts = countsByHost.get(project.hostId);
+    if (!hostCounts) {
+      hostCounts = new Map<string, number>();
+      countsByHost.set(project.hostId, hostCounts);
+    }
+    hostCounts.set(normalizedParent, (hostCounts.get(normalizedParent) ?? 0) + 1);
+  }
+
+  const groups: BaseDirectoryGroupInput[] = [];
+  for (const [hostId, hostCounts] of countsByHost) {
+    for (const [parentDirectory, count] of hostCounts) {
+      groups.push({ hostId, parentDirectory, count });
+    }
+  }
+  return deriveBaseDirectorySuggestionsFromGroups(groups, maxPerHost);
+}
+
 export function createUniqueId(prefix: string, name: string, existingIds: readonly string[]): string {
   const existing = new Set(existingIds);
   const asciiSlug = name

@@ -6,6 +6,7 @@ import {
   applySavedOrder,
   applySavedWorkspaceOrder,
   createUniqueId,
+  deriveBaseDirectorySuggestions,
   extractParentDirectory,
   formatShortPath,
   insertKeyRelative,
@@ -110,6 +111,44 @@ describe("path & id helpers", () => {
     expect(first.startsWith("sec-")).toBe(true);
     const dup = createUniqueId("sec", "Work", ["work"]);
     expect(dup).toBe("work-2");
+  });
+});
+
+describe("deriveBaseDirectorySuggestions", () => {
+  test("groups by host, formats short paths with trailing slash, and orders by frequency", () => {
+    const suggestions = deriveBaseDirectorySuggestions([
+      { hostId: "local", rootPath: "/Users/alice/Dev/alpha" },
+      { hostId: "local", rootPath: "/Users/alice/Dev/beta" },
+      { hostId: "local", rootPath: "/Users/alice/Dev/gamma" },
+      { hostId: "local", rootPath: "/Users/alice/Git/one" },
+      { hostId: "local", rootPath: "/Users/alice/Git/two" },
+      { hostId: "local", rootPath: "/Users/alice/Work/a" },
+      { hostId: "local", rootPath: "/Users/alice/Side/b" },
+      { hostId: "remote", rootPath: "/home/bob/Dev/app" },
+    ]);
+
+    expect(suggestions.get("local")).toEqual([
+      "~/Dev/",
+      "~/Git/",
+      "~/Side/",
+      "~/Work/",
+    ]);
+    expect(suggestions.get("remote")).toEqual(["~/Dev/"]);
+  });
+
+  test("caps suggestions per host and skips root", () => {
+    const suggestions = deriveBaseDirectorySuggestions(
+      [
+        { hostId: "local", rootPath: "/Users/alice/A/app" },
+        { hostId: "local", rootPath: "/Users/alice/B/app" },
+        { hostId: "local", rootPath: "/Users/alice/C/app" },
+        { hostId: "local", rootPath: "/Users/alice/D/app" },
+        { hostId: "local", rootPath: "/Users/alice/E/app" },
+        { hostId: "local", rootPath: "/" },
+      ],
+      2,
+    );
+    expect(suggestions.get("local")).toEqual(["~/A/", "~/B/"]);
   });
 });
 

@@ -7,6 +7,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type {
   agentRenameRpc,
+  projectCreateRpc,
   projectDeleteRpc,
   projectIconRpc,
   projectRenameRpc,
@@ -513,7 +514,7 @@ async function resolveProjectCliHostArgs(
   return { supported: false };
 }
 
-async function resolveAgentCliHostArgs(
+export async function resolveHostCliArgs(
   hostId?: string,
 ): Promise<
   { supported: true; hostArgs: string[]; isRemote: boolean } | { supported: false }
@@ -529,15 +530,46 @@ async function resolveAgentCliHostArgs(
   return { supported: false };
 }
 
-function sanitizeCliError(err: unknown, fallback: string): string {
-  const execErr = err as { stderr?: string; message?: string } | null;
+function extractJsonErrorMessage(raw: string): string | null {
+  if (!raw) {
+    return null;
+  }
+  const parsed = extractJsonObject(raw);
+  if (!parsed) {
+    return null;
+  }
+  const errorField = parsed.error;
+  if (errorField && typeof errorField === "object" && !Array.isArray(errorField)) {
+    const nestedMessage = (errorField as Record<string, unknown>).message;
+    if (typeof nestedMessage === "string" && nestedMessage.trim()) {
+      return nestedMessage.trim();
+    }
+  }
+  if (typeof errorField === "string" && errorField.trim()) {
+    return errorField.trim();
+  }
+  if (typeof parsed.message === "string" && parsed.message.trim()) {
+    return parsed.message.trim();
+  }
+  return null;
+}
+
+export function sanitizeCliError(err: unknown, fallback: string): string {
+  const execErr = err as { stderr?: string; stdout?: string; message?: string } | null;
   const rawStderr = typeof execErr?.stderr === "string" ? execErr.stderr.trim() : "";
-  const candidate =
-    rawStderr
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find(Boolean) ??
-    (err instanceof Error ? err.message : "");
+  const rawStdout = typeof execErr?.stdout === "string" ? execErr.stdout.trim() : "";
+  let candidate = extractJsonErrorMessage(rawStderr);
+  if (!candidate && !rawStderr && rawStdout) {
+    candidate = extractJsonErrorMessage(rawStdout);
+  }
+  if (!candidate) {
+    candidate =
+      rawStderr
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find(Boolean) ??
+      (err instanceof Error ? err.message : "");
+  }
   if (!candidate) {
     return fallback;
   }
@@ -546,6 +578,203 @@ function sanitizeCliError(err: unknown, fallback: string): string {
     .replace(/(?:https?|wss?|paseo|relay):\/\/\S+/gi, "<redacted>")
     .trim();
   return sanitized || fallback;
+}
+
+export function expandLocalTildePath(
+  rawPath: string,
+  isRemote: boolean,
+  homeDir: string = homedir(),
+): string {
+  if (isRemote) {
+    return rawPath;
+  }
+  if (rawPath === "~") {
+    return homeDir;
+  }
+  if (rawPath.startsWith("~/")) {
+    return path.join(homeDir, rawPath.slice(2));
+  }
+  return rawPath;
+}
+
+function tryParseJsonObject(candidate: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(candidate);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function extractJsonObject(stdout: string): Record<string, unknown> | null {
+  const trimmed = stdout.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const direct = tryParseJsonObject(trimmed);
+  if (direct) {
+    return direct;
+  }
+
+  // Scan balanced objects so leading/trailing CLI log lines do not break parsing.
+  let start = -1;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < trimmed.length; index += 1) {
+    const char = trimmed[index];
+    if (start === -1) {
+      if (char === "{") {
+        start = index;
+        depth = 1;
+        inString = false;
+        escaped = false;
+      }
+      continue;
+    }
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (char === "\\") {
+        escaped = true;
+      } else if (char === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+    } else if (char === "{") {
+      depth += 1;
+    } else if (char === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        const parsed = tryParseJsonObject(trimmed.slice(start, index + 1));
+        if (parsed) {
+          return parsed;
+        }
+        start = -1;
+      }
+    }
+  }
+  return null;
+}
+
+export function parseProjectCreateOutput(stdout: string): {
+  projectId: string;
+  displayName: string | null;
+  rootPath: string | null;
+} | null {
+  const parsed = extractJsonObject(stdout);
+  if (!parsed) {
+    return null;
+  }
+  const nestedProject =
+    parsed.project && typeof parsed.project === "object" && !Array.isArray(parsed.project)
+      ? (parsed.project as Record<string, unknown>)
+      : null;
+  const sources = nestedProject ? [nestedProject, parsed] : [parsed];
+
+  const pickString = (keys: readonly string[]): string | null => {
+    for (const source of sources) {
+      for (const key of keys) {
+        const value = source[key];
+        if (typeof value === "string" && value.trim().length > 0) {
+          return value;
+        }
+      }
+    }
+    return null;
+  };
+
+  const projectId = pickString(["projectId", "id"])?.trim() ?? "";
+  if (!projectId) {
+    return null;
+  }
+  return {
+    projectId,
+    displayName: pickString(["name", "displayName"]),
+    rootPath: pickString(["path", "rootPath"]),
+  };
+}
+
+export async function createProject({
+  path: rawPath,
+  hostId,
+}: RpcInput<typeof projectCreateRpc>): Promise<{
+  ok: boolean;
+  projectId: string | null;
+  displayName: string | null;
+  rootPath: string | null;
+  error: string | null;
+}> {
+  const target = await resolveHostCliArgs(hostId);
+  if (!target.supported) {
+    return {
+      ok: false,
+      projectId: null,
+      displayName: null,
+      rootPath: null,
+      error: "REMOTE_UNSUPPORTED",
+    };
+  }
+
+  const trimmed = typeof rawPath === "string" ? rawPath.trim() : "";
+  if (!trimmed) {
+    return {
+      ok: false,
+      projectId: null,
+      displayName: null,
+      rootPath: null,
+      error: "EMPTY_PATH",
+    };
+  }
+
+  const resolvedPath = expandLocalTildePath(trimmed, target.isRemote);
+  const bin = await resolvePaseoBinary();
+  try {
+    const result = (await execFileAsync(
+      bin,
+      ["project", "create", "--json", ...target.hostArgs, "--", resolvedPath],
+      { timeout: target.isRemote ? 25_000 : 15_000 },
+    )) as { stdout?: string | Buffer } | string;
+    const stdout =
+      typeof result === "string"
+        ? result
+        : typeof result?.stdout === "string"
+          ? result.stdout
+          : Buffer.isBuffer(result?.stdout)
+            ? result.stdout.toString("utf8")
+            : "";
+    const parsed = parseProjectCreateOutput(stdout);
+    if (!parsed) {
+      return {
+        ok: false,
+        projectId: null,
+        displayName: null,
+        rootPath: null,
+        error: "INVALID_RESPONSE",
+      };
+    }
+    return {
+      ok: true,
+      projectId: parsed.projectId,
+      displayName: parsed.displayName,
+      rootPath: parsed.rootPath,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      projectId: null,
+      displayName: null,
+      rootPath: null,
+      error: sanitizeCliError(err, "Failed to create project."),
+    };
+  }
 }
 
 export async function renameProject({
@@ -609,7 +838,7 @@ export async function renameAgent({
   name,
   hostId,
 }: RpcInput<typeof agentRenameRpc>): Promise<{ ok: boolean; error: string | null }> {
-  const target = await resolveAgentCliHostArgs(hostId);
+  const target = await resolveHostCliArgs(hostId);
   if (!target.supported) {
     return {
       ok: false,

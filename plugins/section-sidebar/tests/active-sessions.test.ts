@@ -1,0 +1,253 @@
+import { describe, expect, test } from "bun:test";
+import {
+  ACTIVE_INDICATOR_PRIORITY,
+  ACTIVE_SESSIONS_SECTION_ID,
+  compareActiveWorkspaces,
+  getOnlineHostIdSet,
+  isActiveOrAttentionAgent,
+  isActiveOrAttentionWorkspace,
+  isHostOnline,
+  summarizeActiveIndicators,
+} from "../shared/active-sessions";
+
+function workspace(overrides: Record<string, unknown>) {
+  return {
+    background: false,
+    indicator: "running",
+    title: "Session",
+    name: "session",
+    lastPromptAt: null,
+    createdAt: null,
+    ...overrides,
+  } as never;
+}
+
+function agent(overrides: Record<string, unknown>) {
+  return {
+    background: false,
+    status: "running",
+    requiresAttention: false,
+    ...overrides,
+  } as never;
+}
+
+describe("active session constants", () => {
+  test("exports section id and indicator priorities", () => {
+    expect(ACTIVE_SESSIONS_SECTION_ID).toBe("__active__");
+    expect(ACTIVE_INDICATOR_PRIORITY).toEqual({
+      needs_input: 0,
+      failed: 1,
+      attention: 2,
+      running: 3,
+    });
+  });
+});
+
+describe("host online helpers", () => {
+  const hosts = [
+    { serverId: "online-host", status: "online" },
+    { serverId: "offline-host", status: "offline" },
+    { serverId: "error-host", status: "error" },
+    { serverId: "connecting-host", status: "connecting" },
+    { serverId: "idle-host", status: "idle" },
+  ];
+
+  test("getOnlineHostIdSet keeps only online server ids", () => {
+    expect([...getOnlineHostIdSet(hosts)]).toEqual(["online-host"]);
+    expect([...getOnlineHostIdSet([])]).toEqual([]);
+  });
+
+  test("isHostOnline checks membership when hosts are known", () => {
+    const onlineIds = getOnlineHostIdSet(hosts);
+    expect(isHostOnline("online-host", onlineIds, hosts.length)).toBe(true);
+    for (const host of hosts.filter((item) => item.status !== "online")) {
+      expect(isHostOnline(host.serverId, onlineIds, hosts.length)).toBe(false);
+    }
+    expect(isHostOnline("unknown-host", onlineIds, hosts.length)).toBe(false);
+  });
+
+  test("isHostOnline allows cached sessions before hosts hydrate", () => {
+    expect(isHostOnline("offline-host", new Set(), 0)).toBe(true);
+    expect(isHostOnline("any-host", new Set(["online-host"]), 0)).toBe(true);
+  });
+});
+
+describe("isActiveOrAttentionWorkspace", () => {
+  test("returns true for active and attention indicators", () => {
+    for (const indicator of ["needs_input", "attention", "failed", "running"]) {
+      expect(
+        isActiveOrAttentionWorkspace(workspace({ indicator })),
+      ).toBe(true);
+    }
+  });
+
+  test("returns false for done, waiting, unknown idle indicators, and background workspaces", () => {
+    for (const indicator of ["done", "waiting", "idle", "unknown"]) {
+      expect(
+        isActiveOrAttentionWorkspace(workspace({ indicator })),
+      ).toBe(false);
+    }
+    expect(
+      isActiveOrAttentionWorkspace(
+        workspace({ indicator: "running", background: true }),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("isActiveOrAttentionAgent", () => {
+  test("returns true for running, initializing, error, and attention-needing agents", () => {
+    expect(isActiveOrAttentionAgent(agent({ status: "running" }))).toBe(true);
+    expect(isActiveOrAttentionAgent(agent({ status: "initializing" }))).toBe(
+      true,
+    );
+    expect(isActiveOrAttentionAgent(agent({ status: "error" }))).toBe(true);
+    expect(
+      isActiveOrAttentionAgent(
+        agent({ status: "idle", requiresAttention: true }),
+      ),
+    ).toBe(true);
+  });
+
+  test("returns false for idle/closed agents and background agents", () => {
+    expect(isActiveOrAttentionAgent(agent({ status: "idle" }))).toBe(false);
+    expect(isActiveOrAttentionAgent(agent({ status: "closed" }))).toBe(false);
+    expect(
+      isActiveOrAttentionAgent(agent({ status: "running", background: true })),
+    ).toBe(false);
+    expect(
+      isActiveOrAttentionAgent(
+        agent({ status: "idle", requiresAttention: true, background: true }),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("compareActiveWorkspaces", () => {
+  test("orders by urgency priority: needs_input, failed, attention, running", () => {
+    const sorted = [
+      workspace({ indicator: "running" }),
+      workspace({ indicator: "attention" }),
+      workspace({ indicator: "failed" }),
+      workspace({ indicator: "needs_input" }),
+    ].sort(compareActiveWorkspaces);
+    expect(sorted.map((item) => item.indicator)).toEqual([
+      "needs_input",
+      "failed",
+      "attention",
+      "running",
+    ]);
+  });
+
+  test("breaks ties by most recent lastPromptAt or createdAt, then title/name", () => {
+    const older = workspace({
+      indicator: "running",
+      title: "Older",
+      lastPromptAt: "2026-01-01T00:00:00.000Z",
+    });
+    const newer = workspace({
+      indicator: "running",
+      title: "Newer",
+      lastPromptAt: "2026-01-02T00:00:00.000Z",
+    });
+    expect(compareActiveWorkspaces(newer, older)).toBeLessThan(0);
+    expect(compareActiveWorkspaces(older, newer)).toBeGreaterThan(0);
+
+    const createdAtNewer = workspace({
+      indicator: "running",
+      title: "Created newer",
+      lastPromptAt: null,
+      createdAt: "2026-01-03T00:00:00.000Z",
+    });
+    const createdAtOlder = workspace({
+      indicator: "running",
+      title: "Created older",
+      lastPromptAt: null,
+      createdAt: "2026-01-02T00:00:00.000Z",
+    });
+    expect(
+      compareActiveWorkspaces(createdAtNewer, createdAtOlder),
+    ).toBeLessThan(0);
+
+    const alpha = workspace({
+      indicator: "attention",
+      title: "Alpha",
+      lastPromptAt: "2026-01-01T00:00:00.000Z",
+    });
+    const beta = workspace({
+      indicator: "attention",
+      title: "Beta",
+      lastPromptAt: "2026-01-01T00:00:00.000Z",
+    });
+    expect(compareActiveWorkspaces(alpha, beta)).toBeLessThan(0);
+
+    const namedA = workspace({
+      indicator: "attention",
+      title: null,
+      name: "Aardvark",
+      lastPromptAt: "2026-01-01T00:00:00.000Z",
+    });
+    const namedB = workspace({
+      indicator: "attention",
+      title: null,
+      name: "Badger",
+      lastPromptAt: "2026-01-01T00:00:00.000Z",
+    });
+    expect(compareActiveWorkspaces(namedA, namedB)).toBeLessThan(0);
+  });
+});
+
+describe("summarizeActiveIndicators", () => {
+  test("returns zeroed summary for no indicators", () => {
+    expect(summarizeActiveIndicators([])).toEqual({
+      total: 0,
+      attentionCount: 0,
+      runningCount: 0,
+      hasNeedsInput: false,
+      hasFailed: false,
+    });
+  });
+
+  test("counts running and attention indicators and derives urgency flags", () => {
+    expect(
+      summarizeActiveIndicators([
+        "needs_input",
+        "failed",
+        "attention",
+        "running",
+        "running",
+        "done",
+      ]),
+    ).toEqual({
+      total: 6,
+      attentionCount: 3,
+      runningCount: 2,
+      hasNeedsInput: true,
+      hasFailed: true,
+    });
+
+    expect(summarizeActiveIndicators(["attention"])).toEqual({
+      total: 1,
+      attentionCount: 1,
+      runningCount: 0,
+      hasNeedsInput: true,
+      hasFailed: false,
+    });
+
+    expect(summarizeActiveIndicators(["failed"])).toEqual({
+      total: 1,
+      attentionCount: 1,
+      runningCount: 0,
+      hasNeedsInput: false,
+      hasFailed: true,
+    });
+
+    expect(summarizeActiveIndicators(["running", "running"])).toEqual({
+      total: 2,
+      attentionCount: 0,
+      runningCount: 2,
+      hasNeedsInput: false,
+      hasFailed: false,
+    });
+  });
+});

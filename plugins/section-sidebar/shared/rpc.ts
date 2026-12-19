@@ -14,6 +14,21 @@ export const projectIconRpc = defineRpc({
   }),
 });
 
+export const projectCreateRpc = defineRpc({
+  name: "project.create",
+  input: z.object({
+    path: z.string().min(1),
+    hostId: z.string().optional(),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    projectId: z.string().nullable(),
+    displayName: z.string().nullable(),
+    rootPath: z.string().nullable(),
+    error: z.string().nullable(),
+  }),
+});
+
 export const projectRenameRpc = defineRpc({
   name: "project.rename",
   input: z.object({

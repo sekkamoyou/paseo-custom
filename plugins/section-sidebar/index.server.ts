@@ -1,5 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
+  createProject,
   deleteProject,
   getProjectIcon,
   renameAgent,
@@ -8,6 +9,7 @@ import {
 import { categorySettings } from "./shared/categories";
 import {
   agentRenameRpc,
+  projectCreateRpc,
   projectDeleteRpc,
   projectIconRpc,
   projectRenameRpc,
@@ -16,6 +18,7 @@ import {
 export default function contribute(server: PluginServerContext) {
   server.registerSettings(categorySettings);
   server.handle(projectIconRpc, getProjectIcon);
+  server.handle(projectCreateRpc, createProject);
   server.handle(projectRenameRpc, renameProject);
   server.handle(projectDeleteRpc, deleteProject);
   server.handle(agentRenameRpc, renameAgent);
