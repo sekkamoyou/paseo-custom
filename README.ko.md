@@ -8,7 +8,7 @@
 
 | 플러그인 | 경로 | 설명 |
 | --- | --- | --- |
-| `section-sidebar` | [`plugins/section-sidebar`](./plugins/section-sidebar) | 프로젝트와 워크스페이스를 커스텀 접이식 섹션(회사/개인 등)으로 분류하고, 드래그 앤 드롭 순서 변경·섹션 이동, 우클릭 편집, 멀티 호스트 필터링, 프로젝트 아이콘 자동 탐색, 경로 기반 자동 분류(기본 비활성화), 영/한/일 다국어를 지원합니다. |
+| `section-sidebar` | [`plugins/section-sidebar`](./plugins/section-sidebar) | 프로젝트와 워크스페이스를 커스텀 접이식 섹션(회사/개인 등)으로 분류하고, 드래그 앤 드롭 순서 변경·섹션 이동, 우클릭 편집, 멀티 호스트 필터링, 프로젝트 아이콘 자동 탐색, 경로 기반 자동 분류(기본 비활성화), 섹션을 고른 직접 프로젝트 추가, Paseo 기본 UI로 추가한 프로젝트용 하단 빠른 지정 토스트, 상단 고정 접이식 활성 세션 개요, 영/한/일 다국어를 지원합니다. |
 | `split-view` | [`plugins/split-view`](./plugins/split-view) | 명령 센터나 기본 사이드바에서 다른 세션을 Paseo 기본 워크스페이스 패인에 나란히 엽니다. |
 | `generative-ui` | [`plugins/generative-ui`](./plugins/generative-ui) | 어떤 LLM 제공업체든 `generative-ui` 코드 블록으로 SVG 다이어그램, 차트·게이지, 계산기·슬라이더, 시뮬레이터, 라이브 프리뷰 같은 시각적 위젯을 채팅 본문에 바로 렌더링합니다. 기본값은 꺼짐이며 꺼진 상태에서는 프롬프트나 도구를 전혀 주입하지 않습니다. 입력창 토글, 입력창 위 `Generative UI` 상태 필(켜짐 유채색 / 꺼짐 무채색 아이콘), 샌드박스 `HtmlFrame`, 채팅별 개별 설정을 지원합니다. |
 

@@ -8,7 +8,7 @@ Custom plugins monorepo for [Paseo](https://paseo.sh). Each directory under `plu
 
 | Plugin | Path | Description |
 | --- | --- | --- |
-| `section-sidebar` | [`plugins/section-sidebar`](./plugins/section-sidebar) | Organizes projects and workspaces into custom collapsible sections (e.g. Work / Personal) with drag-and-drop reordering, right-click editing, multi-host filtering, automatic project icons, optional path-based auto-categorization, and EN/KO/JA localization. |
+| `section-sidebar` | [`plugins/section-sidebar`](./plugins/section-sidebar) | Organizes projects and workspaces into custom collapsible sections (e.g. Work / Personal) with drag-and-drop reordering, right-click editing, multi-host filtering, automatic project icons, optional path-based auto-categorization, direct project creation with section selection, a bottom quick-assign toast for projects added via Paseo's stock UI, a pinned Active sessions overview, and EN/KO/JA localization. |
 | `split-view` | [`plugins/split-view`](./plugins/split-view) | Opens sessions side by side in Paseo’s native workspace panes from the Command Center or default sidebar. |
 | `generative-ui` | [`plugins/generative-ui`](./plugins/generative-ui) | Lets any model provider render visual Generative UI widgets (SVG diagrams, charts, gauges, calculators, sliders, simulators, and live previews) directly inline in chat from `generative-ui` code blocks. Off by default with zero prompt or tool injection when off, configurable in settings, with a composer toggle, a `Generative UI` status pill above the input box (colored icon when on, monochrome when off), and sandboxed `HtmlFrame` rendering. |
 
