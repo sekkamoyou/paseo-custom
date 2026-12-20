@@ -65,7 +65,11 @@ import { projectCreateRpc, projectDeleteRpc } from "../shared/rpc";
 import { AddProjectModal } from "./add-project-modal";
 import { AssignProjectModal } from "./assign-modal";
 import { messages } from "./i18n";
-import { ProjectIcon } from "./project-icon";
+import {
+  ProjectIcon,
+  type ProjectIconDescriptor,
+  ProjectIconsProvider,
+} from "./project-icon";
 import { QuickAssignToast } from "./quick-assign-toast";
 import {
   AgentActionsModal,
@@ -2587,6 +2591,48 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
         `${project.hostId}\u0000${extractParentDirectory(project.rootPath)}`,
     });
 
+    const projectIconGroups = useProjects({
+      groupBy: (project) =>
+        JSON.stringify([
+          project.hostId,
+          project.ref.id,
+          project.rootPath,
+          project.iconRevision ?? "",
+        ]),
+    });
+
+    const projectIconDescriptors = useMemo<ProjectIconDescriptor[]>(() => {
+      const descriptors: ProjectIconDescriptor[] = [];
+      for (const group of projectIconGroups) {
+        try {
+          const parsed: unknown = JSON.parse(group.key);
+          if (!Array.isArray(parsed) || parsed.length < 4) {
+            continue;
+          }
+          const [hostId, projectId, rootPath, iconRevision] = parsed;
+          if (
+            typeof hostId !== "string" ||
+            typeof projectId !== "string" ||
+            typeof rootPath !== "string"
+          ) {
+            continue;
+          }
+          descriptors.push({
+            hostId,
+            projectId,
+            rootPath,
+            iconRevision:
+              typeof iconRevision === "string" && iconRevision.length > 0
+                ? iconRevision
+                : null,
+          });
+        } catch {
+          // Ignore malformed group keys.
+        }
+      }
+      return descriptors;
+    }, [projectIconGroups]);
+
     const basePathSuggestionsByHost = useMemo(
       () =>
         deriveBaseDirectorySuggestionsFromGroups(
@@ -3203,8 +3249,9 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
     }, [hosts, selectedHostId, workspaceCountByHost]);
 
     return (
-      <View style={[styles.root, { backgroundColor: theme.colors.surface0 }]}>
-        <View style={[styles.toolbar, { borderBottomColor: theme.colors.border }]}>
+      <ProjectIconsProvider projects={projectIconDescriptors}>
+        <View style={[styles.root, { backgroundColor: theme.colors.surface0 }]}>
+          <View style={[styles.toolbar, { borderBottomColor: theme.colors.border }]}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("sidebar.addSectionLabel")}
@@ -4052,7 +4099,8 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
             : undefined}
           canRename
         />
-      </View>
+        </View>
+      </ProjectIconsProvider>
     );
   };
 }

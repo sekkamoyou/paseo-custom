@@ -3,6 +3,7 @@ import {
   createProject,
   deleteProject,
   getProjectIcon,
+  getProjectIconsBatch,
   renameAgent,
   renameProject,
 } from "./server/project-actions";
@@ -12,12 +13,14 @@ import {
   projectCreateRpc,
   projectDeleteRpc,
   projectIconRpc,
+  projectIconsBatchRpc,
   projectRenameRpc,
 } from "./shared/rpc";
 
 export default function contribute(server: PluginServerContext) {
   server.registerSettings(categorySettings);
   server.handle(projectIconRpc, getProjectIcon);
+  server.handle(projectIconsBatchRpc, getProjectIconsBatch);
   server.handle(projectCreateRpc, createProject);
   server.handle(projectRenameRpc, renameProject);
   server.handle(projectDeleteRpc, deleteProject);

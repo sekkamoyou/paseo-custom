@@ -14,6 +14,30 @@ export const projectIconRpc = defineRpc({
   }),
 });
 
+export const projectIconsBatchRpc = defineRpc({
+  name: "project.icons.batch",
+  input: z.object({
+    projects: z
+      .array(
+        z.object({
+          projectId: z.string().min(1),
+          rootPath: z.string().min(1),
+          hostId: z.string().optional(),
+        }),
+      )
+      .max(100),
+  }),
+  output: z.object({
+    icons: z.record(
+      z.string(),
+      z.object({
+        dataUri: z.string().nullable(),
+        svg: z.string().nullable(),
+      }),
+    ),
+  }),
+});
+
 export const projectCreateRpc = defineRpc({
   name: "project.create",
   input: z.object({

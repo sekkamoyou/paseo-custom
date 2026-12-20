@@ -1,10 +1,19 @@
 import type { PluginProjectSnapshot } from "@getpaseo/plugin";
-import { useRpc } from "@getpaseo/plugin/client";
+import { useHosts, useRpc } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Image, Platform, StyleSheet, Text, View } from "react-native";
-import { projectIconRpc } from "../shared/rpc";
+import { getOnlineHostIdSet, isHostOnline } from "../shared/active-sessions";
+import { projectIconRpc, projectIconsBatchRpc } from "../shared/rpc";
 
 const AVATAR_PALETTE = [
   "#3b82f6",
@@ -34,6 +43,155 @@ function getInitial(displayName: string): string {
   return first ? first.toUpperCase() : "?";
 }
 
+export interface ProjectIconDescriptor {
+  projectId: string;
+  rootPath: string;
+  hostId: string;
+  iconRevision?: string | null;
+}
+
+export interface ProjectIconsProviderProps {
+  projects: readonly ProjectIconDescriptor[];
+  children: ReactNode;
+}
+
+interface ProjectIconEntry {
+  dataUri: string | null;
+  svg: string | null;
+}
+
+interface ProjectIconsContextValue {
+  icons: Readonly<Record<string, ProjectIconEntry>>;
+  projectIds: ReadonlySet<string>;
+  settled: boolean;
+}
+
+const EMPTY_PROJECT_ICONS: Record<string, ProjectIconEntry> = {};
+const ProjectIconsContext = createContext<ProjectIconsContextValue | null>(null);
+
+export function ProjectIconsProvider({
+  projects,
+  children,
+}: ProjectIconsProviderProps) {
+  const fetchProjectIconsBatch = useRpc(projectIconsBatchRpc);
+  const hosts = useHosts();
+  const onlineHostIds = useMemo(() => getOnlineHostIdSet(hosts), [hosts]);
+  const onlineKey = useMemo(
+    () =>
+      hosts
+        .filter((host) => host.status === "online")
+        .map((host) => host.serverId)
+        .sort()
+        .join("\u0000"),
+    [hosts],
+  );
+  const hasOnlineHost =
+    hosts.length === 0 ||
+    hosts.some((host) =>
+      isHostOnline(host.serverId, onlineHostIds, hosts.length),
+    );
+
+  const sortedProjects = useMemo(
+    () =>
+      [...projects].sort(
+        (a, b) =>
+          a.projectId.localeCompare(b.projectId) ||
+          a.hostId.localeCompare(b.hostId) ||
+          a.rootPath.localeCompare(b.rootPath),
+      ),
+    [projects],
+  );
+  const batchProjects = useMemo(
+    () => sortedProjects.slice(0, 100),
+    [sortedProjects],
+  );
+  const batchQueryKey = useMemo(
+    () =>
+      batchProjects.map((project) => [
+        project.hostId,
+        project.projectId,
+        project.rootPath,
+        project.iconRevision ?? "",
+      ]),
+    [batchProjects],
+  );
+  const batchEnabled = hasOnlineHost && batchProjects.length > 0;
+
+  const {
+    data,
+    isError,
+    isPending,
+    refetch,
+  } = useQuery({
+    queryKey: ["section-sidebar", "project-icons-batch", batchQueryKey],
+    queryFn: () =>
+      fetchProjectIconsBatch({
+        projects: batchProjects.map((project) => ({
+          projectId: project.projectId,
+          rootPath: project.rootPath,
+          hostId: project.hostId,
+        })),
+      }),
+    enabled: batchEnabled,
+    staleTime: 5 * 60 * 1000,
+    gcTime: 15 * 60 * 1000,
+    retry: 4,
+    retryDelay: (attempt) => Math.min(1000 * (attempt + 1), 5000),
+    refetchOnReconnect: true,
+  });
+
+  const previousOnlineKeyRef = useRef(onlineKey);
+  useEffect(() => {
+    const previous = previousOnlineKeyRef.current;
+    previousOnlineKeyRef.current = onlineKey;
+    if (previous === onlineKey || !batchEnabled) {
+      return;
+    }
+    const previousIds = new Set(
+      previous ? previous.split("\u0000") : [],
+    );
+    const currentIds = onlineKey ? onlineKey.split("\u0000") : [];
+    const hasNewlyOnlineHost = currentIds.some((id) => !previousIds.has(id));
+    if (!hasNewlyOnlineHost) {
+      return;
+    }
+    const batchIcons = data?.icons;
+    const hasMissingIcons = batchProjects.some(
+      (project) => !batchIcons?.[project.projectId],
+    );
+    if (isError || hasMissingIcons) {
+      void refetch();
+    }
+  }, [
+    onlineKey,
+    batchEnabled,
+    batchProjects,
+    data?.icons,
+    isError,
+    refetch,
+  ]);
+
+  const projectIds = useMemo(
+    () => new Set(batchProjects.map((project) => project.projectId)),
+    [batchProjects],
+  );
+  const icons = data?.icons ?? EMPTY_PROJECT_ICONS;
+  const contextValue = useMemo<ProjectIconsContextValue>(
+    () => ({
+      icons,
+      projectIds,
+      settled: !isPending,
+    }),
+    [icons, projectIds, isPending],
+  );
+
+  return (
+    <ProjectIconsContext.Provider value={contextValue}>
+      {children}
+    </ProjectIconsContext.Provider>
+  );
+}
+
 export interface ProjectIconProps {
   project: PluginProjectSnapshot;
   size?: number;
@@ -41,9 +199,25 @@ export interface ProjectIconProps {
 
 export function ProjectIcon({ project, size = 18 }: ProjectIconProps) {
   const fetchProjectIcon = useRpc(projectIconRpc);
+  const hosts = useHosts();
+  const context = useContext(ProjectIconsContext);
   const [imageError, setImageError] = useState(false);
+  const onlineHostIds = useMemo(() => getOnlineHostIdSet(hosts), [hosts]);
+  const hostOnline = isHostOnline(
+    project.hostId,
+    onlineHostIds,
+    hosts.length,
+  );
 
-  const { data } = useQuery({
+  const providerEntry = context?.icons[project.ref.id];
+  const trackedByProvider = context?.projectIds.has(project.ref.id) ?? false;
+  const shouldFallbackToIndividual =
+    context === null
+      ? true
+      : providerEntry === undefined &&
+        (!trackedByProvider || context.settled);
+
+  const { data, isError, refetch } = useQuery({
     queryKey: [
       "section-sidebar",
       "project-icon",
@@ -58,14 +232,33 @@ export function ProjectIcon({ project, size = 18 }: ProjectIconProps) {
         rootPath: project.rootPath,
         hostId: project.hostId,
       }),
+    enabled: shouldFallbackToIndividual && hostOnline,
     staleTime: 5 * 60 * 1000,
     gcTime: 15 * 60 * 1000,
-    retry: 2,
-    retryDelay: (attempt) => Math.min(1000 * (attempt + 1), 3000),
+    retry: 4,
+    retryDelay: (attempt) => Math.min(1000 * (attempt + 1), 5000),
+    refetchOnReconnect: true,
   });
 
-  const svg = data?.svg ?? null;
-  const dataUri = data?.dataUri ?? null;
+  const previousHostOnlineRef = useRef(hostOnline);
+  useEffect(() => {
+    const wasHostOnline = previousHostOnlineRef.current;
+    previousHostOnlineRef.current = hostOnline;
+    if (
+      hostOnline &&
+      !wasHostOnline &&
+      shouldFallbackToIndividual &&
+      isError
+    ) {
+      void refetch();
+    }
+  }, [hostOnline, shouldFallbackToIndividual, isError, refetch]);
+
+  const iconEntry =
+    providerEntry ??
+    (shouldFallbackToIndividual ? data : undefined);
+  const svg = iconEntry?.svg ?? null;
+  const dataUri = iconEntry?.dataUri ?? null;
   const canRenderDataUri =
     Boolean(dataUri) &&
     (Platform.OS === "web" || !dataUri!.startsWith("data:image/svg+xml"));

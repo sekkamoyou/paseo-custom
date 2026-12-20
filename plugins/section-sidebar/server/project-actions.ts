@@ -10,6 +10,7 @@ import type {
   projectCreateRpc,
   projectDeleteRpc,
   projectIconRpc,
+  projectIconsBatchRpc,
   projectRenameRpc,
 } from "../shared/rpc";
 
@@ -35,6 +36,11 @@ const ICON_FILENAME_PRIORITY = [
   "apple-touch-icon.png",
   "icon.svg",
   "icon.png",
+  "icon-192.png",
+  "icon-128.png",
+  "icon-96.png",
+  "icon-72.png",
+  "icon-512.png",
   "app-icon.svg",
   "app-icon.png",
   "favicon.ico",
@@ -114,12 +120,358 @@ function isPathInsideRoot(rootPath: string, candidatePath: string): boolean {
   );
 }
 
-interface ResolvedIconPayload {
+export interface ResolvedIconPayload {
   dataUri: string | null;
   svg: string | null;
 }
 
 const EMPTY_ICON: ResolvedIconPayload = { dataUri: null, svg: null };
+
+const SAFE_SVG_STYLE_PROPERTIES = new Set([
+  "fill",
+  "stroke",
+  "stroke-width",
+  "stroke-linecap",
+  "stroke-linejoin",
+  "stroke-miterlimit",
+  "stroke-dasharray",
+  "stroke-dashoffset",
+  "opacity",
+  "fill-opacity",
+  "stroke-opacity",
+  "fill-rule",
+  "clip-rule",
+  "clip-path",
+  "mask",
+  "filter",
+  "display",
+  "visibility",
+]);
+
+function stripLeadingSvgProlog(rawSvg: string): string {
+  let text = rawSvg.replace(/^\uFEFF/, "");
+  let previous = "";
+  while (text !== previous) {
+    previous = text;
+    text = text
+      .replace(/^\s*<\?xml[\s\S]*?\?>\s*/i, "")
+      .replace(/^\s*<!DOCTYPE\b(?:[^\[\]>]|\[[\s\S]*?\])*>\s*/i, "")
+      .replace(/^\s*<!--[\s\S]*?-->\s*/, "");
+  }
+  return text.trim();
+}
+
+function extractSvgStyleBlocks(svg: string): { svg: string; cssBlocks: string[] } {
+  const cssBlocks: string[] = [];
+  let cleaned = svg.replace(
+    /<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi,
+    (_match, css: string) => {
+      cssBlocks.push(css);
+      return "";
+    },
+  );
+  cleaned = cleaned.replace(/<style\b[^>]*\/>/gi, "");
+  return { svg: cleaned, cssBlocks };
+}
+
+function findMatchingBraceEnd(text: string, openBraceIndex: number): number {
+  let depth = 0;
+  let quote: string | null = null;
+  let escaped = false;
+  for (let index = openBraceIndex; index < text.length; index += 1) {
+    const char = text[index]!;
+    if (quote) {
+      if (escaped) {
+        escaped = false;
+      } else if (char === "\\") {
+        escaped = true;
+      } else if (char === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      continue;
+    }
+    if (char === "{") {
+      depth += 1;
+    } else if (char === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return index;
+      }
+    }
+  }
+  return -1;
+}
+
+function scanCssForDelimiter(
+  css: string,
+  start: number,
+  delimiters: string,
+): number {
+  let quote: string | null = null;
+  let escaped = false;
+  for (let index = start; index < css.length; index += 1) {
+    const char = css[index]!;
+    if (quote) {
+      if (escaped) {
+        escaped = false;
+      } else if (char === "\\") {
+        escaped = true;
+      } else if (char === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      continue;
+    }
+    if (delimiters.includes(char)) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+function parseSvgCssDeclarations(declarationsText: string): Record<string, string> {
+  const declarations: Record<string, string> = {};
+  for (const rawDeclaration of declarationsText.split(";")) {
+    const declaration = rawDeclaration.trim();
+    if (!declaration) {
+      continue;
+    }
+    const colonIndex = declaration.indexOf(":");
+    if (colonIndex <= 0) {
+      continue;
+    }
+    const property = declaration.slice(0, colonIndex).trim().toLowerCase();
+    if (!SAFE_SVG_STYLE_PROPERTIES.has(property)) {
+      continue;
+    }
+    const value = declaration
+      .slice(colonIndex + 1)
+      .replace(/!important\b/gi, "")
+      .trim();
+    if (!value) {
+      continue;
+    }
+    declarations[property] = value;
+  }
+  return declarations;
+}
+
+function parseCssClassRules(
+  cssText: string,
+  classRules: Map<string, Record<string, string>>,
+): void {
+  const css = cssText
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/\/\*[\s\S]*?\*\//g, "");
+  let index = 0;
+  while (index < css.length) {
+    while (index < css.length && /[\s;]/.test(css[index]!)) {
+      index += 1;
+    }
+    if (index >= css.length) {
+      break;
+    }
+    const char = css[index]!;
+    if (char === "}") {
+      index += 1;
+      continue;
+    }
+    if (char === "@") {
+      const delimiterIndex = scanCssForDelimiter(css, index + 1, "{;");
+      if (delimiterIndex === -1) {
+        break;
+      }
+      if (css[delimiterIndex] === ";") {
+        index = delimiterIndex + 1;
+        continue;
+      }
+      const blockEnd = findMatchingBraceEnd(css, delimiterIndex);
+      if (blockEnd === -1) {
+        break;
+      }
+      index = blockEnd + 1;
+      continue;
+    }
+
+    const braceIndex = scanCssForDelimiter(css, index, "{}");
+    if (braceIndex === -1) {
+      break;
+    }
+    if (css[braceIndex] === "}") {
+      index = braceIndex + 1;
+      continue;
+    }
+    const blockEnd = findMatchingBraceEnd(css, braceIndex);
+    if (blockEnd === -1) {
+      break;
+    }
+    const selectorText = css.slice(index, braceIndex).trim();
+    const declarations = parseSvgCssDeclarations(
+      css.slice(braceIndex + 1, blockEnd),
+    );
+    index = blockEnd + 1;
+    if (!selectorText || Object.keys(declarations).length === 0) {
+      continue;
+    }
+    for (const rawSelector of selectorText.split(",")) {
+      const match = rawSelector
+        .trim()
+        .match(/^(?:[a-zA-Z][a-zA-Z0-9_-]*)?\.([a-zA-Z_-][a-zA-Z0-9_-]*)$/);
+      const className = match?.[1];
+      if (!className) {
+        continue;
+      }
+      const existing = classRules.get(className) ?? {};
+      classRules.set(className, { ...existing, ...declarations });
+    }
+  }
+}
+
+function inlineSvgClassStyles(
+  svg: string,
+  classRules: ReadonlyMap<string, Record<string, string>>,
+): string {
+  if (classRules.size === 0) {
+    return svg;
+  }
+  return svg.replace(/<[a-zA-Z][^>]*>/g, (tag) => {
+    const classMatch = tag.match(
+      /(?:^|\s)class\s*=\s*(?:"([^"]*)"|'([^']*)')/i,
+    );
+    if (!classMatch) {
+      return tag;
+    }
+    const classNames = (classMatch[1] ?? classMatch[2] ?? "")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (classNames.length === 0) {
+      return tag;
+    }
+    const merged = new Map<string, string>();
+    for (const className of classNames) {
+      const declarations = classRules.get(className);
+      if (!declarations) {
+        continue;
+      }
+      for (const [property, value] of Object.entries(declarations)) {
+        merged.set(property, value);
+      }
+    }
+    if (merged.size === 0) {
+      return tag;
+    }
+    const additions: string[] = [];
+    for (const [property, value] of merged) {
+      if (new RegExp(`\\b${property}\\s*=`, "i").test(tag)) {
+        continue;
+      }
+      additions.push(`${property}="${value.replace(/"/g, "&quot;")}"`);
+    }
+    if (additions.length === 0) {
+      return tag;
+    }
+    const ending = tag.match(/\s*\/?\s*>$/);
+    if (!ending) {
+      return tag;
+    }
+    const insertAt = tag.length - ending[0].length;
+    return `${tag.slice(0, insertAt)} ${additions.join(" ")}${tag.slice(insertAt)}`;
+  });
+}
+
+function ensureRootSvgDimensions(svg: string): string {
+  const rootMatch = svg.match(/^<svg\b[^>]*>/i);
+  if (!rootMatch) {
+    return svg;
+  }
+  const rootTag = rootMatch[0];
+  const viewBoxMatch = rootTag.match(
+    /\bviewBox\s*=\s*(?:"([^"]*)"|'([^']*)')/i,
+  );
+  if (!viewBoxMatch) {
+    return svg;
+  }
+  const parts = (viewBoxMatch[1] ?? viewBoxMatch[2] ?? "")
+    .trim()
+    .split(/[\s,]+/)
+    .filter(Boolean);
+  if (parts.length !== 4) {
+    return svg;
+  }
+  const widthToken = parts[2]!;
+  const heightToken = parts[3]!;
+  const width = Number(widthToken);
+  const height = Number(heightToken);
+  if (
+    !Number.isFinite(width) ||
+    width <= 0 ||
+    !Number.isFinite(height) ||
+    height <= 0
+  ) {
+    return svg;
+  }
+  const additions: string[] = [];
+  if (!/(?:^|\s)width\s*=/i.test(rootTag)) {
+    additions.push(`width="${widthToken}"`);
+  }
+  if (!/(?:^|\s)height\s*=/i.test(rootTag)) {
+    additions.push(`height="${heightToken}"`);
+  }
+  if (additions.length === 0) {
+    return svg;
+  }
+  const ending = rootTag.match(/\s*\/?\s*>$/);
+  if (!ending) {
+    return svg;
+  }
+  const insertAt = rootTag.length - ending[0].length;
+  const nextRootTag = `${rootTag.slice(0, insertAt)} ${additions.join(" ")}${rootTag.slice(insertAt)}`;
+  return `${nextRootTag}${svg.slice(rootTag.length)}`;
+}
+
+/**
+ * Normalizes SVG icon markup so Paseo's strict `findSvgIconProblem` validator
+ * accepts real-world exports: strips prolog/comments and inlines safe CSS class
+ * presentation properties. Returns null when the SVG is still invalid.
+ */
+export function prepareSvgForPluginIcon(rawSvg: string): string | null {
+  if (typeof rawSvg !== "string" || !rawSvg.trim()) {
+    return null;
+  }
+  const stripped = stripLeadingSvgProlog(rawSvg);
+  const { svg, cssBlocks } = extractSvgStyleBlocks(stripped);
+  let processed = svg.trim();
+  if (cssBlocks.length > 0) {
+    const classRules = new Map<string, Record<string, string>>();
+    for (const cssText of cssBlocks) {
+      parseCssClassRules(cssText, classRules);
+    }
+    processed = inlineSvgClassStyles(processed, classRules).trim();
+  }
+  processed = ensureRootSvgDimensions(processed);
+  if (!processed || findSvgIconProblem(processed) !== null) {
+    return null;
+  }
+  return processed;
+}
+
+export function isMobileRenderable(asset: ResolvedIconPayload): boolean {
+  if (asset.svg !== null) {
+    return true;
+  }
+  return (
+    asset.dataUri !== null &&
+    !asset.dataUri.startsWith("data:image/svg+xml")
+  );
+}
 
 async function readIconAsset(filePath: string): Promise<ResolvedIconPayload | null> {
   const ext = path.extname(filePath).toLowerCase();
@@ -136,14 +488,7 @@ async function readIconAsset(filePath: string): Promise<ResolvedIconPayload | nu
     const dataUri = `data:${mime};base64,${bytes.toString("base64")}`;
     let svg: string | null = null;
     if (ext === ".svg") {
-      const text = bytes
-        .toString("utf8")
-        .replace(/^\uFEFF/, "")
-        .replace(/^\s*<\?xml[\s\S]*?\?>\s*/i, "")
-        .trim();
-      if (text && findSvgIconProblem(text) === null) {
-        svg = text;
-      }
+      svg = prepareSvgForPluginIcon(bytes.toString("utf8"));
     }
     return { dataUri, svg };
   } catch {
@@ -151,7 +496,32 @@ async function readIconAsset(filePath: string): Promise<ResolvedIconPayload | nu
   }
 }
 
-async function findCustomPaseoIcon(projectId: string): Promise<ResolvedIconPayload | null> {
+interface IconSearchCollector {
+  mobile: ResolvedIconPayload | null;
+  fallback: ResolvedIconPayload | null;
+}
+
+function recordIconCandidate(
+  collector: IconSearchCollector,
+  asset: ResolvedIconPayload | null,
+): ResolvedIconPayload | null {
+  if (!asset) {
+    return null;
+  }
+  if (isMobileRenderable(asset)) {
+    collector.mobile = asset;
+    return asset;
+  }
+  if (!collector.fallback) {
+    collector.fallback = asset;
+  }
+  return null;
+}
+
+async function findCustomPaseoIcon(
+  projectId: string,
+  collector: IconSearchCollector,
+): Promise<ResolvedIconPayload | null> {
   const paseoHome = process.env.PASEO_HOME || path.join(homedir(), ".paseo");
   const customDirs = [
     path.join(paseoHome, "projects", "icons"),
@@ -161,8 +531,9 @@ async function findCustomPaseoIcon(projectId: string): Promise<ResolvedIconPaylo
     for (const ext of Object.keys(MIME_BY_EXT)) {
       const candidate = path.join(dir, `${projectId}${ext}`);
       const asset = await readIconAsset(candidate);
-      if (asset) {
-        return asset;
+      const mobile = recordIconCandidate(collector, asset);
+      if (mobile) {
+        return mobile;
       }
     }
   }
@@ -201,6 +572,7 @@ async function resolveAssetHref(
   rootPath: string,
   baseDir: string,
   href: string,
+  collector: IconSearchCollector,
 ): Promise<ResolvedIconPayload | null> {
   const stripped = href.replace(/^\/+/, "");
   const candidateBases = href.startsWith("/")
@@ -220,8 +592,9 @@ async function resolveAssetHref(
       continue;
     }
     const asset = await readIconAsset(candidate);
-    if (asset) {
-      return asset;
+    const mobile = recordIconCandidate(collector, asset);
+    if (mobile) {
+      return mobile;
     }
   }
   return null;
@@ -229,6 +602,7 @@ async function resolveAssetHref(
 
 async function findIconFromHtmlOrManifest(
   rootPath: string,
+  collector: IconSearchCollector,
 ): Promise<ResolvedIconPayload | null> {
   for (const relHtml of HTML_ENTRY_PATHS) {
     const htmlPath = path.join(rootPath, relHtml);
@@ -241,7 +615,12 @@ async function findIconFromHtmlOrManifest(
       const hrefs = extractHtmlIconHrefs(html);
       const htmlDir = path.dirname(htmlPath);
       for (const href of hrefs) {
-        const asset = await resolveAssetHref(rootPath, htmlDir, href);
+        const asset = await resolveAssetHref(
+          rootPath,
+          htmlDir,
+          href,
+          collector,
+        );
         if (asset) {
           return asset;
         }
@@ -275,7 +654,12 @@ async function findIconFromHtmlOrManifest(
         }
       }
       for (const src of srcs) {
-        const asset = await resolveAssetHref(rootPath, manifestDir, src);
+        const asset = await resolveAssetHref(
+          rootPath,
+          manifestDir,
+          src,
+          collector,
+        );
         if (asset) {
           return asset;
         }
@@ -288,21 +672,28 @@ async function findIconFromHtmlOrManifest(
   return null;
 }
 
-async function findIconInDirectory(dir: string): Promise<ResolvedIconPayload | null> {
+async function findIconInDirectory(
+  dir: string,
+  collector: IconSearchCollector,
+): Promise<ResolvedIconPayload | null> {
   for (const filename of ICON_FILENAME_PRIORITY) {
     const candidate = path.join(dir, filename);
     const asset = await readIconAsset(candidate);
-    if (asset) {
-      return asset;
+    const mobile = recordIconCandidate(collector, asset);
+    if (mobile) {
+      return mobile;
     }
   }
   return null;
 }
 
-async function findIconByBfs(rootPath: string): Promise<ResolvedIconPayload | null> {
+async function findIconByBfs(
+  rootPath: string,
+  collector: IconSearchCollector,
+): Promise<ResolvedIconPayload | null> {
   const queue: Array<{ dir: string; depth: number }> = [{ dir: rootPath, depth: 0 }];
   let visitedDirs = 0;
-  let bestCandidate: { filePath: string; score: number } | null = null;
+  const candidates: Array<{ filePath: string; score: number }> = [];
 
   while (queue.length > 0 && visitedDirs < MAX_BFS_DIRS) {
     const current = queue.shift();
@@ -325,12 +716,10 @@ async function findIconByBfs(rootPath: string): Promise<ResolvedIconPayload | nu
         if (priority !== undefined) {
           // Lower score wins: prioritize exact icon filename and shallower depth.
           const score = priority * 10 + current.depth;
-          if (!bestCandidate || score < bestCandidate.score) {
-            bestCandidate = {
-              filePath: path.join(current.dir, entry.name),
-              score,
-            };
-          }
+          candidates.push({
+            filePath: path.join(current.dir, entry.name),
+            score,
+          });
         }
       } else if (
         entry.isDirectory() &&
@@ -346,10 +735,21 @@ async function findIconByBfs(rootPath: string): Promise<ResolvedIconPayload | nu
     }
   }
 
-  if (!bestCandidate) {
-    return null;
+  candidates.sort((a, b) => {
+    if (a.score !== b.score) {
+      return a.score - b.score;
+    }
+    return a.filePath.localeCompare(b.filePath);
+  });
+
+  for (const candidate of candidates) {
+    const asset = await readIconAsset(candidate.filePath);
+    const mobile = recordIconCandidate(collector, asset);
+    if (mobile) {
+      return mobile;
+    }
   }
-  return readIconAsset(bestCandidate.filePath);
+  return null;
 }
 
 let cachedLocalServerId: string | null | undefined;
@@ -415,7 +815,61 @@ async function isOwnedByLocalDaemon(
   return { local: true };
 }
 
-export async function getProjectIcon({
+const PROJECT_ICON_CACHE_TTL_MS = 60_000;
+const EMPTY_PROJECT_ICON_CACHE_TTL_MS = 15_000;
+const PROJECT_ICON_CACHE_MAX_ENTRIES = 200;
+
+interface ProjectIconCacheEntry {
+  readonly icon: ResolvedIconPayload;
+  readonly expiresAt: number;
+}
+
+const projectIconCache = new Map<string, ProjectIconCacheEntry>();
+
+function isIconPayloadEmpty(icon: ResolvedIconPayload): boolean {
+  return icon.dataUri === null && icon.svg === null;
+}
+
+function readCachedProjectIcon(cacheKey: string): ResolvedIconPayload | null {
+  const entry = projectIconCache.get(cacheKey);
+  if (!entry) {
+    return null;
+  }
+  if (entry.expiresAt <= Date.now()) {
+    projectIconCache.delete(cacheKey);
+    return null;
+  }
+  // Touch so recently used entries survive eviction.
+  projectIconCache.delete(cacheKey);
+  projectIconCache.set(cacheKey, entry);
+  return entry.icon;
+}
+
+function writeCachedProjectIcon(
+  cacheKey: string,
+  icon: ResolvedIconPayload,
+): void {
+  const now = Date.now();
+  projectIconCache.delete(cacheKey);
+  for (const [key, entry] of projectIconCache) {
+    if (entry.expiresAt <= now) {
+      projectIconCache.delete(key);
+    }
+  }
+  while (projectIconCache.size >= PROJECT_ICON_CACHE_MAX_ENTRIES) {
+    const oldestKey = projectIconCache.keys().next().value;
+    if (oldestKey === undefined) {
+      break;
+    }
+    projectIconCache.delete(oldestKey);
+  }
+  const ttl = isIconPayloadEmpty(icon)
+    ? EMPTY_PROJECT_ICON_CACHE_TTL_MS
+    : PROJECT_ICON_CACHE_TTL_MS;
+  projectIconCache.set(cacheKey, { icon, expiresAt: now + ttl });
+}
+
+async function resolveProjectIcon({
   projectId,
   rootPath,
   hostId,
@@ -425,27 +879,76 @@ export async function getProjectIcon({
     return EMPTY_ICON;
   }
   const resolvedRoot = ownership.rootPath ?? rootPath;
+  const collector: IconSearchCollector = { mobile: null, fallback: null };
 
-  const custom = await findCustomPaseoIcon(projectId);
+  const custom = await findCustomPaseoIcon(projectId, collector);
   if (custom) {
     return custom;
   }
 
-  const fromHtml = await findIconFromHtmlOrManifest(resolvedRoot);
+  const fromHtml = await findIconFromHtmlOrManifest(resolvedRoot, collector);
   if (fromHtml) {
     return fromHtml;
   }
 
   for (const relDir of DIRECT_ICON_DIRS) {
     const dir = relDir ? path.join(resolvedRoot, relDir) : resolvedRoot;
-    const found = await findIconInDirectory(dir);
+    const found = await findIconInDirectory(dir, collector);
     if (found) {
       return found;
     }
   }
 
-  const bfsFound = await findIconByBfs(resolvedRoot);
-  return bfsFound ?? EMPTY_ICON;
+  const bfsFound = await findIconByBfs(resolvedRoot, collector);
+  if (bfsFound) {
+    return bfsFound;
+  }
+  return collector.fallback ?? EMPTY_ICON;
+}
+
+export async function getProjectIcon({
+  projectId,
+  rootPath,
+  hostId,
+}: RpcInput<typeof projectIconRpc>): Promise<ResolvedIconPayload> {
+  const cacheKey = `${projectId}\0${rootPath}\0${hostId ?? ""}`;
+  const cached = readCachedProjectIcon(cacheKey);
+  if (cached) {
+    return cached;
+  }
+  const icon = await resolveProjectIcon({ projectId, rootPath, hostId });
+  writeCachedProjectIcon(cacheKey, icon);
+  return icon;
+}
+
+const MAX_BATCH_ICON_RESPONSE_BYTES = 350 * 1024;
+
+export async function getProjectIconsBatch({
+  projects,
+}: RpcInput<typeof projectIconsBatchRpc>): Promise<{
+  icons: Record<string, { dataUri: string | null; svg: string | null }>;
+}> {
+  const icons: Record<string, { dataUri: string | null; svg: string | null }> = {};
+  let totalBytes = 0;
+
+  for (const project of projects) {
+    if (Object.prototype.hasOwnProperty.call(icons, project.projectId)) {
+      continue;
+    }
+    const resolved = await getProjectIcon(project);
+    const entry = { dataUri: resolved.dataUri, svg: resolved.svg };
+    const entryBytes =
+      Buffer.byteLength(JSON.stringify(entry), "utf8") +
+      Buffer.byteLength(project.projectId, "utf8") +
+      8;
+    if (totalBytes + entryBytes > MAX_BATCH_ICON_RESPONSE_BYTES) {
+      continue;
+    }
+    totalBytes += entryBytes;
+    icons[project.projectId] = entry;
+  }
+
+  return { icons };
 }
 
 async function resolvePaseoBinary(): Promise<string> {
