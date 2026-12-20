@@ -5,6 +5,13 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 
 ## `section-sidebar`
 
+### `0.4.0` (2026-12-20)
+- **Custom project icons (with 64px auto-resizing)**: Added a per-project icon editor (reachable from Manage project → Change icon) supporting Lucide icon presets + colors, emojis, and custom images (web file picker with 64×64 client Canvas downscaling + local path with macOS `sips` 64px PNG downscaling + SVG normalization, instant revision cache sync across Mac/Android/iOS, and Restore default).
+- **Inline active-session status filtering**: Integrated right-aligned compact status filter chips (running spinner/colored dots + counts) and a clickable total All chip directly into the pinned Active sessions header so each status (`needs_input`, `failed`, `attention`, `running`) can be filtered in one tap without adding a second row.
+- **Bottom sidebar toolbar & toast icon cleanup**: Moved the Add section / Add project / Search / Settings toolbar (and search input) to the bottom of the sidebar, and replaced the quick-assign toast's `Sparkles` icon with `Layers`.
+- **Android Korean/CJK IME fix**: Switched all modal, search, and settings `TextInput` fields to uncontrolled `defaultValue` + ref inputs so Android Hangul IME composition no longer splits jamo.
+- **Split View sidebar coordination**: Publishes a ref-counted runtime Symbol presence signal while `SectionedSidebarView` is mounted so `split-view` can automatically hide its redundant header row.
+
 ### `0.3.1` (2026-12-20)
 - **Mobile & relay SVG icon normalization**: Added SVG normalization (`prepareSvgForPluginIcon`) that strips leading XML declarations/comments/DOCTYPEs, inlines safe CSS class rules from `<style>` blocks (skipping nested at-rules like `@media`), fills missing root `width`/`height` attributes from `viewBox`, and falls back to mobile-renderable raster icons (including PWA PNGs) when an SVG still cannot pass validation.
 - **Batched icon loading & relay reconnect recovery**: Replaced simultaneous per-project icon RPC bursts with a single `project.icons.batch` RPC backed by a server-side TTL cache, gated client queries on online host status via `useHosts()`, and added automatic recovery refetching after relay reconnects.
@@ -24,6 +31,10 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 - Initial release with custom collapsible sections, drag-and-drop project/workspace reordering, right-click editing, multi-host filtering, automatic project icons, optional path-based auto-categorization, optional `split-view` integration, and EN/KO/JA localization.
 
 ## `split-view`
+
+### `0.1.1` (2026-12-20)
+- **Compact sidebar header sizing**: Replaced Paseo's default oversized `<SidebarRow>` with a compact custom header button aligned to `section-sidebar`'s typography, icon size, and spacing.
+- **Auto-hide with custom sidebar**: Subscribes to the zero-cross-import runtime Symbol presence bridge and hides the top Split View header item automatically whenever `SectionedSidebarView` is active (reappearing automatically if the user switches back to Paseo's stock sidebar).
 
 ### `0.1.0` (2026-12-09)
 - Initial release supporting native side-by-side workspace panes from the Command Center, default sidebar, and optional `section-sidebar` runtime bridge with EN/KO/JA localization.
