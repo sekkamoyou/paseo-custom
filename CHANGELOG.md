@@ -5,6 +5,10 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 
 ## `section-sidebar`
 
+### `0.3.1` (2026-12-20)
+- **Mobile & relay SVG icon normalization**: Added SVG normalization (`prepareSvgForPluginIcon`) that strips leading XML declarations/comments/DOCTYPEs, inlines safe CSS class rules from `<style>` blocks (skipping nested at-rules like `@media`), fills missing root `width`/`height` attributes from `viewBox`, and falls back to mobile-renderable raster icons (including PWA PNGs) when an SVG still cannot pass validation.
+- **Batched icon loading & relay reconnect recovery**: Replaced simultaneous per-project icon RPC bursts with a single `project.icons.batch` RPC backed by a server-side TTL cache, gated client queries on online host status via `useHosts()`, and added automatic recovery refetching after relay reconnects.
+
 ### `0.3.0` (2026-12-19)
 - **Direct project creation with section selection**: Added a `+` button in the sidebar toolbar and on each section header to register projects directly via `project.create` RPC (supporting local `~` expansion, remote hosts via `hosts.json`, base-folder quick-fill suggestions, and sanitized JSON CLI error messages) and immediately assign them to the chosen section or Unassigned.
 - **Bottom quick-assign toast**: Added a bottom-docked quick-assign card for newly created unassigned projects added through Paseo's stock UI, with one-tap section chips, multi-project queueing, and automatic filtering of initial hydration, host reconnects, bulk syncs, auto-categorized projects, and modal-created projects.
