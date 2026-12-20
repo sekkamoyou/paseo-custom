@@ -58,7 +58,10 @@ export function AddProjectModal({
   onSubmit,
 }: AddProjectModalProps) {
   const { t } = useTranslation(messages);
-  const [pathInput, setPathInput] = useState("");
+  const [initialPath, setInitialPath] = useState("");
+  const [inputKey, setInputKey] = useState(0);
+  const pathRef = useRef("");
+  const [hasPath, setHasPath] = useState(false);
   const [selectedHostId, setSelectedHostId] = useState<string | null>(null);
   const [selectedSectionId, setSelectedSectionId] = useState<string | null>(
     initialSectionId,
@@ -69,14 +72,16 @@ export function AddProjectModal({
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
-      setPathInput("");
+      pathRef.current = "";
+      setInitialPath("");
+      setHasPath(false);
+      setInputKey((key) => key + 1);
       setSelectedHostId(defaultHostId ?? firstHostId);
       setSelectedSectionId(initialSectionId);
     }
     wasOpenRef.current = open;
   }, [open, defaultHostId, firstHostId, initialSectionId]);
 
-  const trimmedPath = pathInput.trim();
   const selectedHost = selectedHostId
     ? hosts.find((host) => host.serverId === selectedHostId) ?? null
     : null;
@@ -86,6 +91,7 @@ export function AddProjectModal({
     : [];
 
   const handleSubmit = async () => {
+    const trimmedPath = pathRef.current.trim();
     if (!trimmedPath || saving) {
       return;
     }
@@ -157,8 +163,12 @@ export function AddProjectModal({
             {t("addProjectModal.pathLabel")}
           </Text>
           <TextInput
-            value={pathInput}
-            onChangeText={setPathInput}
+            key={inputKey}
+            defaultValue={initialPath}
+            onChangeText={(next) => {
+              pathRef.current = next;
+              setHasPath(next.trim().length > 0);
+            }}
             placeholder={t("addProjectModal.pathPlaceholder")}
             placeholderTextColor={theme.colors.foregroundMuted}
             autoFocus
@@ -192,7 +202,12 @@ export function AddProjectModal({
                     accessibilityRole="button"
                     accessibilityLabel={suggestion}
                     disabled={saving}
-                    onPress={() => setPathInput(suggestion)}
+                    onPress={() => {
+                      pathRef.current = suggestion;
+                      setInitialPath(suggestion);
+                      setHasPath(true);
+                      setInputKey((key) => key + 1);
+                    }}
                     style={[
                       styles.suggestionChip,
                       {
@@ -319,7 +334,7 @@ export function AddProjectModal({
             </Pressable>
             <Pressable
               accessibilityRole="button"
-              disabled={!trimmedPath || saving}
+              disabled={!hasPath || saving}
               onPress={() => {
                 void handleSubmit();
               }}
@@ -327,7 +342,7 @@ export function AddProjectModal({
                 styles.button,
                 {
                   backgroundColor:
-                    !trimmedPath || saving
+                    !hasPath || saving
                       ? theme.colors.surface2
                       : theme.colors.accent,
                 },
@@ -338,7 +353,7 @@ export function AddProjectModal({
                   styles.buttonText,
                   {
                     color:
-                      !trimmedPath || saving
+                      !hasPath || saving
                         ? theme.colors.foregroundMuted
                         : theme.colors.accentForeground,
                   },

@@ -3,15 +3,18 @@ import {
   CategorySettingsSchema,
   DEFAULT_CATEGORY_SETTINGS,
   EXPLICIT_UNASSIGNED,
+  ProjectCustomIconSchema,
   applySavedOrder,
   applySavedWorkspaceOrder,
   createUniqueId,
   deriveBaseDirectorySuggestions,
+  extractFirstGraphemeOrEmoji,
   extractParentDirectory,
   formatShortPath,
   insertKeyRelative,
   matchesPathPrefix,
   reorderKeys,
+  resolveProjectCustomIcon,
   resolveProjectSection,
 } from "../shared/categories";
 
@@ -149,6 +152,85 @@ describe("deriveBaseDirectorySuggestions", () => {
       2,
     );
     expect(suggestions.get("local")).toEqual(["~/A/", "~/B/"]);
+  });
+});
+
+describe("custom project icons", () => {
+  test("ProjectCustomIconSchema parses preset, emoji, and image variants with defaults", () => {
+    expect(
+      ProjectCustomIconSchema.parse({ kind: "preset", icon: "Code" }),
+    ).toEqual({ kind: "preset", icon: "Code", color: "blue" });
+    expect(
+      ProjectCustomIconSchema.parse({
+        kind: "preset",
+        icon: "Rocket",
+        color: "emerald",
+      }),
+    ).toEqual({ kind: "preset", icon: "Rocket", color: "emerald" });
+    expect(
+      ProjectCustomIconSchema.parse({ kind: "emoji", emoji: "🚀" }),
+    ).toEqual({ kind: "emoji", emoji: "🚀" });
+    expect(
+      ProjectCustomIconSchema.parse({ kind: "image", revision: "rev-1" }),
+    ).toEqual({ kind: "image", revision: "rev-1" });
+
+    expect(() =>
+      ProjectCustomIconSchema.parse({ kind: "emoji", emoji: "" }),
+    ).toThrow();
+    expect(() =>
+      ProjectCustomIconSchema.parse({
+        kind: "emoji",
+        emoji: "12345678901234567",
+      }),
+    ).toThrow();
+    expect(() =>
+      ProjectCustomIconSchema.parse({ kind: "image", revision: "" }),
+    ).toThrow();
+  });
+
+  test("CategorySettingsSchema defaults projectIcons and preserves parsed entries", () => {
+    expect(CategorySettingsSchema.parse({}).projectIcons).toEqual({});
+    const parsed = CategorySettingsSchema.parse({
+      projectIcons: {
+        "host:p1": { kind: "emoji", emoji: "🧠" },
+        "host:p2": { kind: "image", revision: "42" },
+      },
+    });
+    expect(parsed.projectIcons).toEqual({
+      "host:p1": { kind: "emoji", emoji: "🧠" },
+      "host:p2": { kind: "image", revision: "42" },
+    });
+  });
+
+  test("resolveProjectCustomIcon prefers refKey and falls back to id or null", () => {
+    const settings = {
+      ...DEFAULT_CATEGORY_SETTINGS,
+      projectIcons: {
+        "host:p1": { kind: "preset", icon: "Code", color: "blue" as const },
+        p2: { kind: "emoji", emoji: "🚀" },
+      },
+    };
+    expect(
+      resolveProjectCustomIcon({ refKey: "host:p1", id: "p1" }, settings),
+    ).toEqual({ kind: "preset", icon: "Code", color: "blue" });
+    expect(
+      resolveProjectCustomIcon({ refKey: "legacy-key", id: "p2" }, settings),
+    ).toEqual({ kind: "emoji", emoji: "🚀" });
+    expect(
+      resolveProjectCustomIcon({ refKey: "host:p3", id: "p3" }, settings),
+    ).toBeNull();
+  });
+
+  test("extractFirstGraphemeOrEmoji trims, keeps one grapheme, and caps length", () => {
+    expect(extractFirstGraphemeOrEmoji("  🚀 launch  ")).toBe("🚀");
+    expect(extractFirstGraphemeOrEmoji("abc")).toBe("a");
+    expect(extractFirstGraphemeOrEmoji("   ")).toBe("");
+    expect(extractFirstGraphemeOrEmoji("👨‍👩‍👧‍👦 family")).toBe("👨‍👩‍👧‍👦");
+    expect(extractFirstGraphemeOrEmoji("e\u0301clair")).toBe("e\u0301");
+    const longGrapheme = `a${"\u0301".repeat(20)}`;
+    const capped = extractFirstGraphemeOrEmoji(longGrapheme);
+    expect(capped.startsWith("a")).toBe(true);
+    expect(capped.length).toBeLessThanOrEqual(16);
   });
 });
 

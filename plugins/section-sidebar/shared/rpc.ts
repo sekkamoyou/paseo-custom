@@ -14,6 +14,33 @@ export const projectIconRpc = defineRpc({
   }),
 });
 
+export const projectIconSetRpc = defineRpc({
+  name: "project.icon.set",
+  input: z.object({
+    projectId: z.string().min(1),
+    hostId: z.string().optional(),
+    sourcePath: z.string().optional(),
+    dataUri: z.string().optional(),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    revision: z.string().nullable(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const projectIconClearRpc = defineRpc({
+  name: "project.icon.clear",
+  input: z.object({
+    projectId: z.string().min(1),
+    hostId: z.string().optional(),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    error: z.string().nullable(),
+  }),
+});
+
 export const projectIconsBatchRpc = defineRpc({
   name: "project.icons.batch",
   input: z.object({

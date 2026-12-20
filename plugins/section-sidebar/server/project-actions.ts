@@ -1,7 +1,16 @@
 import { findSvgIconProblem, type RpcInput } from "@getpaseo/plugin";
 import { execFile } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
-import { access, readFile, readdir, stat } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -9,7 +18,9 @@ import type {
   agentRenameRpc,
   projectCreateRpc,
   projectDeleteRpc,
+  projectIconClearRpc,
   projectIconRpc,
+  projectIconSetRpc,
   projectIconsBatchRpc,
   projectRenameRpc,
 } from "../shared/rpc";
@@ -17,6 +28,8 @@ import type {
 const execFileAsync = promisify(execFile);
 
 const MAX_ICON_BYTES = 512 * 1024;
+export const CUSTOM_ICON_MAX_PX = 64;
+export const MAX_CUSTOM_ICON_SOURCE_BYTES = 10 * 1024 * 1024;
 const MAX_HTML_BYTES = 256 * 1024;
 const MAX_BFS_DEPTH = 4;
 const MAX_BFS_DIRS = 300;
@@ -29,6 +42,66 @@ const MIME_BY_EXT: Record<string, string> = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
 };
+
+const CUSTOM_ICON_EXTENSION_MAP: Record<
+  string,
+  { readonly ext: string; readonly isSvg: boolean }
+> = {
+  ".svg": { ext: "svg", isSvg: true },
+  ".png": { ext: "png", isSvg: false },
+  ".jpg": { ext: "jpg", isSvg: false },
+  ".jpeg": { ext: "jpeg", isSvg: false },
+  ".webp": { ext: "webp", isSvg: false },
+  ".ico": { ext: "ico", isSvg: false },
+  ".gif": { ext: "gif", isSvg: false },
+  ".heic": { ext: "heic", isSvg: false },
+  ".heif": { ext: "heif", isSvg: false },
+  ".bmp": { ext: "bmp", isSvg: false },
+  ".tiff": { ext: "tiff", isSvg: false },
+  ".tif": { ext: "tif", isSvg: false },
+};
+
+const DATA_URI_IMAGE_MAP: Record<
+  string,
+  { readonly ext: string; readonly isSvg: boolean }
+> = {
+  "image/svg+xml": { ext: "svg", isSvg: true },
+  "image/png": { ext: "png", isSvg: false },
+  "image/jpeg": { ext: "jpg", isSvg: false },
+  "image/jpg": { ext: "jpg", isSvg: false },
+  "image/webp": { ext: "webp", isSvg: false },
+  "image/x-icon": { ext: "ico", isSvg: false },
+  "image/vnd.microsoft.icon": { ext: "ico", isSvg: false },
+  "image/gif": { ext: "gif", isSvg: false },
+  "image/heic": { ext: "heic", isSvg: false },
+  "image/heif": { ext: "heif", isSvg: false },
+  "image/bmp": { ext: "bmp", isSvg: false },
+  "image/tiff": { ext: "tiff", isSvg: false },
+};
+
+function getPaseoHome(): string {
+  return process.env.PASEO_HOME || path.join(homedir(), ".paseo");
+}
+
+function getPluginProjectIconsDir(): string {
+  return path.join(
+    getPaseoHome(),
+    "plugin-settings",
+    "section-sidebar",
+    "project-icons",
+  );
+}
+
+function isValidCustomIconProjectId(projectId: string): boolean {
+  return (
+    projectId.length > 0 &&
+    projectId !== "." &&
+    /^[a-zA-Z0-9._-]+$/.test(projectId) &&
+    !projectId.includes("..") &&
+    !projectId.includes("/") &&
+    !projectId.includes("\\")
+  );
+}
 
 const ICON_FILENAME_PRIORITY = [
   "favicon.svg",
@@ -522,8 +595,9 @@ async function findCustomPaseoIcon(
   projectId: string,
   collector: IconSearchCollector,
 ): Promise<ResolvedIconPayload | null> {
-  const paseoHome = process.env.PASEO_HOME || path.join(homedir(), ".paseo");
+  const paseoHome = getPaseoHome();
   const customDirs = [
+    getPluginProjectIconsDir(),
     path.join(paseoHome, "projects", "icons"),
     path.join(paseoHome, "project-icons"),
   ];
@@ -869,6 +943,15 @@ function writeCachedProjectIcon(
   projectIconCache.set(cacheKey, { icon, expiresAt: now + ttl });
 }
 
+export function invalidateProjectIconCache(projectId: string): void {
+  const prefix = `${projectId}\u0000`;
+  for (const key of [...projectIconCache.keys()]) {
+    if (key.startsWith(prefix)) {
+      projectIconCache.delete(key);
+    }
+  }
+}
+
 async function resolveProjectIcon({
   projectId,
   rootPath,
@@ -949,6 +1032,248 @@ export async function getProjectIconsBatch({
   }
 
   return { icons };
+}
+
+type CustomIconSourceReadResult =
+  | {
+      readonly ok: true;
+      readonly bytes: Buffer;
+      readonly ext: string;
+      readonly isSvg: boolean;
+    }
+  | { readonly ok: false; readonly error: string };
+
+async function readCustomIconSource(input: {
+  readonly dataUri?: string;
+  readonly sourcePath?: string;
+}): Promise<CustomIconSourceReadResult> {
+  const trimmedDataUri = input.dataUri?.trim() ?? "";
+  if (trimmedDataUri) {
+    const match = trimmedDataUri.match(
+      /^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/i,
+    );
+    if (!match?.[1] || !match[2]) {
+      return { ok: false, error: "IMAGE_TOO_LARGE_OR_UNSUPPORTED" };
+    }
+    const metadata = DATA_URI_IMAGE_MAP[match[1].toLowerCase()];
+    if (!metadata) {
+      return { ok: false, error: "IMAGE_TOO_LARGE_OR_UNSUPPORTED" };
+    }
+    const base64 = match[2].replace(/\s+/g, "");
+    const bytes = Buffer.from(base64, "base64");
+    if (
+      bytes.byteLength === 0 ||
+      bytes.byteLength > MAX_CUSTOM_ICON_SOURCE_BYTES
+    ) {
+      return { ok: false, error: "IMAGE_TOO_LARGE_OR_UNSUPPORTED" };
+    }
+    return { ok: true, bytes, ...metadata };
+  }
+
+  const trimmedSourcePath = input.sourcePath?.trim() ?? "";
+  if (!trimmedSourcePath) {
+    return { ok: false, error: "EMPTY_IMAGE_SOURCE" };
+  }
+  const resolvedPath = expandLocalTildePath(trimmedSourcePath, false);
+  const extension = path.extname(resolvedPath).toLowerCase();
+  const metadata = CUSTOM_ICON_EXTENSION_MAP[extension];
+  if (!metadata) {
+    return { ok: false, error: "IMAGE_TOO_LARGE_OR_UNSUPPORTED" };
+  }
+  try {
+    const info = await stat(resolvedPath);
+    if (
+      !info.isFile() ||
+      info.size === 0 ||
+      info.size > MAX_CUSTOM_ICON_SOURCE_BYTES
+    ) {
+      return { ok: false, error: "IMAGE_TOO_LARGE_OR_UNSUPPORTED" };
+    }
+    const bytes = await readFile(resolvedPath);
+    if (
+      bytes.byteLength === 0 ||
+      bytes.byteLength > MAX_CUSTOM_ICON_SOURCE_BYTES
+    ) {
+      return { ok: false, error: "IMAGE_TOO_LARGE_OR_UNSUPPORTED" };
+    }
+    return { ok: true, bytes, ...metadata };
+  } catch {
+    return { ok: false, error: "IMAGE_TOO_LARGE_OR_UNSUPPORTED" };
+  }
+}
+
+async function removeCustomProjectIconFiles(projectId: string): Promise<void> {
+  const dir = getPluginProjectIconsDir();
+  let entries: string[];
+  try {
+    entries = await readdir(dir);
+  } catch {
+    return;
+  }
+  const prefix = `${projectId}.`;
+  await Promise.all(
+    entries
+      .filter((entry) => entry.startsWith(prefix))
+      .map((entry) =>
+        unlink(path.join(dir, entry)).catch(() => undefined),
+      ),
+  );
+}
+
+export async function setProjectCustomIconImage({
+  projectId,
+  hostId,
+  sourcePath,
+  dataUri,
+}: RpcInput<typeof projectIconSetRpc>): Promise<{
+  ok: boolean;
+  revision: string | null;
+  error: string | null;
+}> {
+  if (!isValidCustomIconProjectId(projectId)) {
+    return { ok: false, revision: null, error: "INVALID_PROJECT_ID" };
+  }
+  const ownership = await isOwnedByLocalDaemon(projectId, hostId);
+  if (!ownership.local) {
+    return { ok: false, revision: null, error: "REMOTE_UNSUPPORTED" };
+  }
+  const source = await readCustomIconSource({ sourcePath, dataUri });
+  if (!source.ok) {
+    return { ok: false, revision: null, error: source.error };
+  }
+
+  const iconDir = getPluginProjectIconsDir();
+  await mkdir(iconDir, { recursive: true });
+
+  if (source.isSvg) {
+    const prepared = prepareSvgForPluginIcon(source.bytes.toString("utf8"));
+    if (prepared === null) {
+      return { ok: false, revision: null, error: "INVALID_SVG" };
+    }
+    await removeCustomProjectIconFiles(projectId);
+    await writeFile(
+      path.join(iconDir, `${projectId}.svg`),
+      Buffer.from(prepared, "utf8"),
+    );
+    invalidateProjectIconCache(projectId);
+    return { ok: true, revision: String(Date.now()), error: null };
+  }
+
+  const stamp = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const tempInputPath = path.join(
+    iconDir,
+    `.${projectId}.source-${stamp}.${source.ext}`,
+  );
+  const tempSipsOutputPath = path.join(
+    iconDir,
+    `.${projectId}.sips-${stamp}.png`,
+  );
+  let tempFinalPath: string | null = null;
+
+  try {
+    await writeFile(tempInputPath, source.bytes);
+    let finalBytes: Buffer | null = null;
+    let finalExt: string | null = null;
+
+    if (process.platform === "darwin") {
+      try {
+        await execFileAsync(
+          "/usr/bin/sips",
+          [
+            "-Z",
+            String(CUSTOM_ICON_MAX_PX),
+            "-s",
+            "format",
+            "png",
+            tempInputPath,
+            "--out",
+            tempSipsOutputPath,
+          ],
+          { timeout: 10_000 },
+        );
+        const outputInfo = await stat(tempSipsOutputPath);
+        if (
+          outputInfo.isFile() &&
+          outputInfo.size > 0 &&
+          outputInfo.size <= MAX_ICON_BYTES
+        ) {
+          const sipsBytes = await readFile(tempSipsOutputPath);
+          if (
+            sipsBytes.byteLength > 0 &&
+            sipsBytes.byteLength <= MAX_ICON_BYTES
+          ) {
+            finalBytes = sipsBytes;
+            finalExt = "png";
+          }
+        }
+      } catch {
+        // sips unavailable or failed for this format; fall back below.
+      }
+    }
+
+    if (!finalBytes || !finalExt) {
+      const fallbackExt = source.isSvg ? null : source.ext;
+      const fallbackMime = fallbackExt ? MIME_BY_EXT[`.${fallbackExt}`] : null;
+      if (
+        !fallbackExt ||
+        !fallbackMime ||
+        source.bytes.byteLength > MAX_ICON_BYTES
+      ) {
+        return {
+          ok: false,
+          revision: null,
+          error: "IMAGE_TOO_LARGE_OR_UNSUPPORTED",
+        };
+      }
+      finalBytes = source.bytes;
+      finalExt = fallbackExt;
+    }
+
+    tempFinalPath = path.join(
+      iconDir,
+      `.${projectId}.final-${stamp}.${finalExt}`,
+    );
+    await writeFile(tempFinalPath, finalBytes);
+    await removeCustomProjectIconFiles(projectId);
+    await rename(
+      tempFinalPath,
+      path.join(iconDir, `${projectId}.${finalExt}`),
+    );
+    tempFinalPath = null;
+    invalidateProjectIconCache(projectId);
+    return { ok: true, revision: String(Date.now()), error: null };
+  } catch {
+    return {
+      ok: false,
+      revision: null,
+      error: "IMAGE_TOO_LARGE_OR_UNSUPPORTED",
+    };
+  } finally {
+    await Promise.all(
+      [tempInputPath, tempSipsOutputPath, tempFinalPath]
+        .filter((value): value is string => Boolean(value))
+        .map((filePath) => unlink(filePath).catch(() => undefined)),
+    );
+  }
+}
+
+export async function clearProjectCustomIconImage({
+  projectId,
+  hostId,
+}: RpcInput<typeof projectIconClearRpc>): Promise<{
+  ok: boolean;
+  error: string | null;
+}> {
+  if (!isValidCustomIconProjectId(projectId)) {
+    return { ok: false, error: "INVALID_PROJECT_ID" };
+  }
+  const ownership = await isOwnedByLocalDaemon(projectId, hostId);
+  if (!ownership.local) {
+    return { ok: false, error: "REMOTE_UNSUPPORTED" };
+  }
+  await removeCustomProjectIconFiles(projectId);
+  invalidateProjectIconCache(projectId);
+  return { ok: true, error: null };
 }
 
 async function resolvePaseoBinary(): Promise<string> {

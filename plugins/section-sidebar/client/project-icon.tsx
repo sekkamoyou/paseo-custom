@@ -13,6 +13,10 @@ import {
 } from "react";
 import { Image, Platform, StyleSheet, Text, View } from "react-native";
 import { getOnlineHostIdSet, isHostOnline } from "../shared/active-sessions";
+import {
+  type ProjectCustomIcon,
+  getSectionColorHex,
+} from "../shared/categories";
 import { projectIconRpc, projectIconsBatchRpc } from "../shared/rpc";
 
 const AVATAR_PALETTE = [
@@ -48,6 +52,7 @@ export interface ProjectIconDescriptor {
   rootPath: string;
   hostId: string;
   iconRevision?: string | null;
+  customIconRevision?: string | null;
 }
 
 export interface ProjectIconsProviderProps {
@@ -112,6 +117,7 @@ export function ProjectIconsProvider({
         project.projectId,
         project.rootPath,
         project.iconRevision ?? "",
+        project.customIconRevision ?? "",
       ]),
     [batchProjects],
   );
@@ -195,9 +201,14 @@ export function ProjectIconsProvider({
 export interface ProjectIconProps {
   project: PluginProjectSnapshot;
   size?: number;
+  customIcon?: ProjectCustomIcon | null;
 }
 
-export function ProjectIcon({ project, size = 18 }: ProjectIconProps) {
+export function ProjectIcon({
+  project,
+  size = 18,
+  customIcon = null,
+}: ProjectIconProps) {
   const fetchProjectIcon = useRpc(projectIconRpc);
   const hosts = useHosts();
   const context = useContext(ProjectIconsContext);
@@ -208,14 +219,20 @@ export function ProjectIcon({ project, size = 18 }: ProjectIconProps) {
     onlineHostIds,
     hosts.length,
   );
+  const usesCustomGraphic =
+    customIcon?.kind === "preset" || customIcon?.kind === "emoji";
 
   const providerEntry = context?.icons[project.ref.id];
   const trackedByProvider = context?.projectIds.has(project.ref.id) ?? false;
-  const shouldFallbackToIndividual =
-    context === null
+  const shouldFallbackToIndividual = !usesCustomGraphic
+    ? context === null
       ? true
       : providerEntry === undefined &&
-        (!trackedByProvider || context.settled);
+        (!trackedByProvider || context.settled)
+    : false;
+
+  const customImageRevision =
+    customIcon?.kind === "image" ? customIcon.revision : "";
 
   const { data, isError, refetch } = useQuery({
     queryKey: [
@@ -225,6 +242,7 @@ export function ProjectIcon({ project, size = 18 }: ProjectIconProps) {
       project.ref.id,
       project.rootPath,
       project.iconRevision ?? "",
+      customImageRevision,
     ],
     queryFn: () =>
       fetchProjectIcon({
@@ -266,6 +284,59 @@ export function ProjectIcon({ project, size = 18 }: ProjectIconProps) {
   useEffect(() => {
     setImageError(false);
   }, [dataUri, svg]);
+
+  const borderRadius = Math.max(4, Math.round(size * 0.24));
+
+  if (customIcon?.kind === "preset") {
+    const colorHex = getSectionColorHex(customIcon.color);
+    return (
+      <View
+        style={[
+          styles.imageWrap,
+          {
+            width: size,
+            height: size,
+            borderRadius,
+            backgroundColor: `${colorHex}24`,
+            borderWidth: 1,
+            borderColor: `${colorHex}55`,
+          },
+        ]}
+      >
+        <Icon
+          name={customIcon.icon}
+          size={Math.max(11, Math.round(size * 0.64))}
+          color={colorHex}
+        />
+      </View>
+    );
+  }
+
+  if (customIcon?.kind === "emoji") {
+    return (
+      <View
+        style={[
+          styles.imageWrap,
+          {
+            width: size,
+            height: size,
+            borderRadius,
+            backgroundColor: "rgba(148, 163, 184, 0.16)",
+          },
+        ]}
+      >
+        <Text
+          selectable={false}
+          style={{
+            fontSize: Math.max(12, Math.round(size * 0.78)),
+            lineHeight: size,
+          }}
+        >
+          {customIcon.emoji}
+        </Text>
+      </View>
+    );
+  }
 
   if (svg) {
     return (

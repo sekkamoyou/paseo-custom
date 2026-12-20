@@ -35,6 +35,46 @@ export const ACTIVE_INDICATOR_PRIORITY: Record<string, number> = {
   running: 3,
 };
 
+export const ACTIVE_STATUS_ORDER = [
+  "needs_input",
+  "failed",
+  "attention",
+  "running",
+] as const;
+export type ActiveStatusKey = (typeof ACTIVE_STATUS_ORDER)[number];
+export type ActiveStatusFilter = "all" | ActiveStatusKey;
+
+export function classifyActiveAgentStatus(
+  agent: Pick<
+    PluginAgentSnapshot,
+    "status" | "requiresAttention" | "attentionReason"
+  >,
+): ActiveStatusKey {
+  if (agent.requiresAttention && agent.attentionReason === "permission") {
+    return "needs_input";
+  }
+  if (
+    agent.status === "error" ||
+    (agent.requiresAttention && agent.attentionReason === "error")
+  ) {
+    return "failed";
+  }
+  if (agent.requiresAttention) {
+    return "attention";
+  }
+  return "running";
+}
+
+export function resolveActiveStatusFilter(
+  selected: ActiveStatusFilter,
+  counts: Partial<Record<ActiveStatusKey, number>>,
+): ActiveStatusFilter {
+  if (selected === "all") {
+    return "all";
+  }
+  return (counts[selected] ?? 0) <= 0 ? "all" : selected;
+}
+
 const ACTIVE_WORKSPACE_INDICATORS = new Set([
   "needs_input",
   "failed",

@@ -77,7 +77,7 @@ export function QuickAssignToast({
     >
       <View style={styles.headerRow}>
         <View style={styles.titleRow}>
-          <Icon name="Sparkles" size={13} color={theme.colors.accent} />
+          <Icon name="Layers" size={13} color={theme.colors.accent} />
           <Text
             selectable={false}
             numberOfLines={1}

@@ -24,6 +24,7 @@ export interface AssignProjectModalProps {
   onPinUnassigned(): Promise<void>;
   onRequestNewSection?: () => void;
   onRequestRename?: () => void;
+  onRequestEditIcon?: () => void;
   onDeleteProject?: () => Promise<void>;
 }
 
@@ -40,6 +41,7 @@ export function AssignProjectModal({
   onPinUnassigned,
   onRequestNewSection,
   onRequestRename,
+  onRequestEditIcon,
   onDeleteProject,
 }: AssignProjectModalProps) {
   const { t } = useTranslation(messages);
@@ -128,6 +130,25 @@ export function AssignProjectModal({
             <Icon name="Pencil" size={14} color={theme.colors.foreground} />
             <Text style={[styles.optionLabel, { color: theme.colors.foreground }]}>
               {t("assignModal.renameProject")}
+            </Text>
+          </Pressable>
+        ) : null}
+
+        {onRequestEditIcon ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={onRequestEditIcon}
+            style={[
+              styles.renameActionRow,
+              {
+                backgroundColor: theme.colors.surface1,
+                borderColor: theme.colors.border,
+              },
+            ]}
+          >
+            <Icon name="Palette" size={14} color={theme.colors.foreground} />
+            <Text style={[styles.optionLabel, { color: theme.colors.foreground }]}>
+              {t("assignModal.editIcon")}
             </Text>
           </Pressable>
         ) : null}

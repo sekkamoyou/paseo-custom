@@ -11,7 +11,7 @@ import {
   SettingsSwitch,
   TextInput,
 } from "@getpaseo/plugin/client/ui";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import {
   type CategorySection,
@@ -19,6 +19,7 @@ import {
   extractParentDirectory,
   formatShortPath,
   getSectionColorHex,
+  resolveProjectCustomIcon,
   resolveProjectSection,
 } from "../shared/categories";
 import { AssignProjectModal } from "./assign-modal";
@@ -62,11 +63,15 @@ function ProjectAssignmentRow({
   const colorHex = section ? getSectionColorHex(section.color) : theme.colors.foregroundMuted;
   const pathHint = formatShortPath(project.rootPath);
   const hint = hostLabel ? `[${hostLabel}] ${pathHint}` : pathHint;
+  const customIcon = resolveProjectCustomIcon(
+    { refKey: project.ref.key, id: project.ref.id },
+    settings,
+  );
 
   return (
     <SettingsRow label={project.displayName} hint={hint}>
       <View style={styles.projectRowTrailing}>
-        <ProjectIcon project={project} size={20} />
+        <ProjectIcon project={project} size={20} customIcon={customIcon} />
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t("settings.changeProjectSectionLabel", {
@@ -121,8 +126,18 @@ export function CategoriesSettingsScreen({ theme, layout }: PluginSurfaceProps) 
   const [pendingAssignProject, setPendingAssignProject] =
     useState<PluginProjectSnapshot | null>(null);
 
-  const [rulePathPrefix, setRulePathPrefix] = useState("");
+  const [rulePathDefault, setRulePathDefault] = useState("");
+  const [rulePathInputKey, setRulePathInputKey] = useState(0);
+  const rulePathRef = useRef("");
+  const [hasRulePath, setHasRulePath] = useState(false);
   const [ruleSectionId, setRuleSectionId] = useState<string>("");
+
+  const setRulePathInput = (next: string) => {
+    rulePathRef.current = next;
+    setRulePathDefault(next);
+    setHasRulePath(next.trim().length > 0);
+    setRulePathInputKey((key) => key + 1);
+  };
 
   useEffect(() => {
     const sections = category.values.sections;
@@ -365,7 +380,7 @@ export function CategoriesSettingsScreen({ theme, layout }: PluginSurfaceProps) 
                         <Pressable
                           key={item.raw}
                           accessibilityRole="button"
-                          onPress={() => setRulePathPrefix(item.short)}
+                          onPress={() => setRulePathInput(item.short)}
                           style={[
                             styles.suggestionChip,
                             {
@@ -389,8 +404,12 @@ export function CategoriesSettingsScreen({ theme, layout }: PluginSurfaceProps) 
                 ) : null}
 
                 <TextInput
-                  value={rulePathPrefix}
-                  onChangeText={setRulePathPrefix}
+                  key={rulePathInputKey}
+                  defaultValue={rulePathDefault}
+                  onChangeText={(next) => {
+                    rulePathRef.current = next;
+                    setHasRulePath(next.trim().length > 0);
+                  }}
                   placeholder={t("settings.pathPrefixPlaceholder")}
                   placeholderTextColor={theme.colors.foregroundMuted}
                   style={[
@@ -440,23 +459,21 @@ export function CategoriesSettingsScreen({ theme, layout }: PluginSurfaceProps) 
 
                 <Pressable
                   accessibilityRole="button"
-                  disabled={
-                    !rulePathPrefix.trim() || !ruleSectionId || category.isSaving
-                  }
+                  disabled={!hasRulePath || !ruleSectionId || category.isSaving}
                   onPress={async () => {
                     const ok = await category.addAutoRule({
-                      pathPrefix: rulePathPrefix,
+                      pathPrefix: rulePathRef.current.trim(),
                       sectionId: ruleSectionId,
                     });
                     if (ok) {
-                      setRulePathPrefix("");
+                      setRulePathInput("");
                     }
                   }}
                   style={[
                     styles.submitRuleBtn,
                     {
                       backgroundColor:
-                        !rulePathPrefix.trim() || !ruleSectionId || category.isSaving
+                        !hasRulePath || !ruleSectionId || category.isSaving
                           ? theme.colors.surface2
                           : theme.colors.accent,
                     },
@@ -467,7 +484,7 @@ export function CategoriesSettingsScreen({ theme, layout }: PluginSurfaceProps) 
                       styles.submitRuleBtnText,
                       {
                         color:
-                          !rulePathPrefix.trim() || !ruleSectionId || category.isSaving
+                          !hasRulePath || !ruleSectionId || category.isSaving
                             ? theme.colors.foregroundMuted
                             : theme.colors.accentForeground,
                       },

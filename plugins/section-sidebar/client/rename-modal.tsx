@@ -6,7 +6,7 @@ import type {
 } from "@getpaseo/plugin";
 import { usePaseo, useRpc, useTranslation } from "@getpaseo/plugin/client";
 import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { formatShortPath } from "../shared/categories";
 import { agentRenameRpc, projectRenameRpc } from "../shared/rpc";
@@ -28,21 +28,35 @@ export function ProjectRenameModal({
   const { t } = useTranslation(messages);
   const renameProject = useRpc(projectRenameRpc);
   const toast = useToast();
-  const [name, setName] = useState("");
+  const [defaultValue, setDefaultValue] = useState("");
+  const [inputKey, setInputKey] = useState(0);
+  const textRef = useRef("");
+  const [hasText, setHasText] = useState(false);
   const [saving, setSaving] = useState(false);
+  const wasOpenRef = useRef(false);
+  const lastProjectIdRef = useRef<string | null>(null);
+  const isOpen = open && project !== null;
 
   useEffect(() => {
-    if (open && project) {
-      setName(project.displayName);
+    const projectId = project?.ref.id ?? null;
+    const shouldReset =
+      isOpen &&
+      (!wasOpenRef.current || projectId !== lastProjectIdRef.current);
+    if (shouldReset && project) {
+      const nextName = project.displayName;
+      textRef.current = nextName;
+      setDefaultValue(nextName);
+      setHasText(nextName.trim().length > 0);
+      setInputKey((key) => key + 1);
       setSaving(false);
     }
-  }, [open, project]);
+    wasOpenRef.current = isOpen;
+    lastProjectIdRef.current = isOpen ? projectId : null;
+  }, [isOpen, project?.ref.id, project?.displayName]);
 
   if (!project) {
     return null;
   }
-
-  const trimmed = name.trim();
 
   const handleSave = async (customName: string | null) => {
     setSaving(true);
@@ -82,13 +96,18 @@ export function ProjectRenameModal({
             {formatShortPath(project.rootPath)}
           </Text>
           <TextInput
-            value={name}
-            onChangeText={setName}
+            key={inputKey}
+            defaultValue={defaultValue}
+            onChangeText={(next) => {
+              textRef.current = next;
+              setHasText(next.trim().length > 0);
+            }}
             placeholder={t("renameModal.projectPlaceholder")}
             placeholderTextColor={theme.colors.foregroundMuted}
             autoFocus
             returnKeyType="done"
             onSubmitEditing={() => {
+              const trimmed = textRef.current.trim();
               if (trimmed && !saving) {
                 void handleSave(trimmed);
               }
@@ -142,13 +161,13 @@ export function ProjectRenameModal({
             </Pressable>
             <Pressable
               accessibilityRole="button"
-              disabled={!trimmed || saving}
-              onPress={() => void handleSave(trimmed)}
+              disabled={!hasText || saving}
+              onPress={() => void handleSave(textRef.current.trim())}
               style={[
                 styles.button,
                 {
                   backgroundColor:
-                    !trimmed || saving ? theme.colors.surface2 : theme.colors.accent,
+                    !hasText || saving ? theme.colors.surface2 : theme.colors.accent,
                 },
               ]}
             >
@@ -157,7 +176,7 @@ export function ProjectRenameModal({
                   styles.buttonText,
                   {
                     color:
-                      !trimmed || saving
+                      !hasText || saving
                         ? theme.colors.foregroundMuted
                         : theme.colors.accentForeground,
                   },
@@ -191,24 +210,39 @@ export function WorkspaceActionsModal({
   const { t } = useTranslation(messages);
   const paseo = usePaseo();
   const toast = useToast();
-  const [title, setTitle] = useState("");
+  const [defaultValue, setDefaultValue] = useState("");
+  const [inputKey, setInputKey] = useState(0);
+  const textRef = useRef("");
+  const [hasText, setHasText] = useState(false);
   const [busy, setBusy] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
+  const wasOpenRef = useRef(false);
+  const lastWorkspaceIdRef = useRef<string | null>(null);
+  const isOpen = open && workspace !== null;
 
   useEffect(() => {
-    if (open && workspace) {
-      setTitle(workspace.title ?? workspace.name);
+    const workspaceId = workspace?.ref.id ?? null;
+    const shouldReset =
+      isOpen &&
+      (!wasOpenRef.current || workspaceId !== lastWorkspaceIdRef.current);
+    if (shouldReset && workspace) {
+      const nextTitle = workspace.title ?? workspace.name;
+      textRef.current = nextTitle;
+      setDefaultValue(nextTitle);
+      setHasText(nextTitle.trim().length > 0);
+      setInputKey((key) => key + 1);
       setBusy(false);
       setConfirmArchive(false);
     }
-  }, [open, workspace]);
+    wasOpenRef.current = isOpen;
+    lastWorkspaceIdRef.current = isOpen ? workspaceId : null;
+  }, [isOpen, workspace?.ref.id, workspace?.title, workspace?.name]);
 
   if (!workspace) {
     return null;
   }
 
   const isPinned = Boolean(workspace.pinnedAt);
-  const trimmed = title.trim();
 
   const handleRename = async (nextTitle: string | null) => {
     setBusy(true);
@@ -276,13 +310,18 @@ export function WorkspaceActionsModal({
             {t("renameModal.workspaceNameLabel")}
           </Text>
           <TextInput
-            value={title}
-            onChangeText={setTitle}
+            key={inputKey}
+            defaultValue={defaultValue}
+            onChangeText={(next) => {
+              textRef.current = next;
+              setHasText(next.trim().length > 0);
+            }}
             placeholder={workspace.name}
             placeholderTextColor={theme.colors.foregroundMuted}
             autoFocus
             returnKeyType="done"
             onSubmitEditing={() => {
+              const trimmed = textRef.current.trim();
               if (trimmed && !busy) {
                 void handleRename(trimmed);
               }
@@ -320,13 +359,13 @@ export function WorkspaceActionsModal({
             )}
             <Pressable
               accessibilityRole="button"
-              disabled={!trimmed || busy}
-              onPress={() => void handleRename(trimmed)}
+              disabled={!hasText || busy}
+              onPress={() => void handleRename(textRef.current.trim())}
               style={[
                 styles.button,
                 {
                   backgroundColor:
-                    !trimmed || busy ? theme.colors.surface2 : theme.colors.accent,
+                    !hasText || busy ? theme.colors.surface2 : theme.colors.accent,
                 },
               ]}
             >
@@ -335,7 +374,7 @@ export function WorkspaceActionsModal({
                   styles.buttonText,
                   {
                     color:
-                      !trimmed || busy
+                      !hasText || busy
                         ? theme.colors.foregroundMuted
                         : theme.colors.accentForeground,
                   },
@@ -465,25 +504,39 @@ export function AgentActionsModal({
   const paseo = usePaseo();
   const renameAgent = useRpc(agentRenameRpc);
   const toast = useToast();
-  const [name, setName] = useState("");
+  const [defaultValue, setDefaultValue] = useState("");
+  const [inputKey, setInputKey] = useState(0);
+  const textRef = useRef("");
+  const [hasText, setHasText] = useState(false);
   const [busy, setBusy] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
+  const wasOpenRef = useRef(false);
+  const lastAgentIdRef = useRef<string | null>(null);
+  const isOpen = open && agent !== null;
 
   useEffect(() => {
-    if (open && agent) {
-      setName(agent.title ?? "");
+    const agentId = agent?.ref.id ?? null;
+    const shouldReset =
+      isOpen && (!wasOpenRef.current || agentId !== lastAgentIdRef.current);
+    if (shouldReset && agent) {
+      const nextName = agent.title ?? "";
+      textRef.current = nextName;
+      setDefaultValue(nextName);
+      setHasText(nextName.trim().length > 0);
+      setInputKey((key) => key + 1);
       setBusy(false);
       setConfirmArchive(false);
     }
-  }, [open, agent]);
+    wasOpenRef.current = isOpen;
+    lastAgentIdRef.current = isOpen ? agentId : null;
+  }, [isOpen, agent?.ref.id, agent?.title]);
 
   if (!agent) {
     return null;
   }
 
-  const trimmed = name.trim();
-
   const handleRename = async () => {
+    const trimmed = textRef.current.trim();
     if (!trimmed) {
       return;
     }
@@ -544,14 +597,18 @@ export function AgentActionsModal({
                 {t("renameModal.sessionNameLabel")}
               </Text>
               <TextInput
-                value={name}
-                onChangeText={setName}
+                key={inputKey}
+                defaultValue={defaultValue}
+                onChangeText={(next) => {
+                  textRef.current = next;
+                  setHasText(next.trim().length > 0);
+                }}
                 placeholder={t("renameModal.sessionPlaceholder")}
                 placeholderTextColor={theme.colors.foregroundMuted}
                 autoFocus
                 returnKeyType="done"
                 onSubmitEditing={() => {
-                  if (trimmed && !busy) {
+                  if (textRef.current.trim() && !busy) {
                     void handleRename();
                   }
                 }}
@@ -568,13 +625,13 @@ export function AgentActionsModal({
                 <View />
                 <Pressable
                   accessibilityRole="button"
-                  disabled={!trimmed || busy}
+                  disabled={!hasText || busy}
                   onPress={() => void handleRename()}
                   style={[
                     styles.button,
                     {
                       backgroundColor:
-                        !trimmed || busy ? theme.colors.surface2 : theme.colors.accent,
+                        !hasText || busy ? theme.colors.surface2 : theme.colors.accent,
                     },
                   ]}
                 >
@@ -583,7 +640,7 @@ export function AgentActionsModal({
                       styles.buttonText,
                       {
                         color:
-                          !trimmed || busy
+                          !hasText || busy
                             ? theme.colors.foregroundMuted
                             : theme.colors.accentForeground,
                       },

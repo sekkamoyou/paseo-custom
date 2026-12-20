@@ -41,6 +41,46 @@ export const SECTION_ICON_OPTIONS = [
 export const SectionIconSchema = z.enum(SECTION_ICON_OPTIONS);
 export type SectionIconName = z.infer<typeof SectionIconSchema>;
 
+export const PROJECT_ICON_OPTIONS = [
+  "Folder",
+  "Code",
+  "Briefcase",
+  "Rocket",
+  "Globe",
+  "Cpu",
+  "Keyboard",
+  "Bot",
+  "Sparkles",
+  "Layers",
+  "Database",
+  "Terminal",
+  "Palette",
+  "Music",
+  "Mail",
+  "BookOpen",
+  "Gamepad2",
+  "Smartphone",
+  "Wrench",
+  "Shield",
+] as const;
+
+export const ProjectCustomIconSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("preset"),
+    icon: z.string().min(1),
+    color: SectionColorSchema.default("blue"),
+  }),
+  z.object({
+    kind: z.literal("emoji"),
+    emoji: z.string().min(1).max(16),
+  }),
+  z.object({
+    kind: z.literal("image"),
+    revision: z.string().min(1),
+  }),
+]);
+export type ProjectCustomIcon = z.infer<typeof ProjectCustomIconSchema>;
+
 export const CategorySectionSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -69,6 +109,8 @@ export const CategorySettingsSchema = z.object({
   projectOrderBySection: z.record(z.string(), z.array(z.string())).default({}),
   /** Maps project ref key to an ordered list of workspace ref keys. */
   workspaceOrderByProject: z.record(z.string(), z.array(z.string())).default({}),
+  /** Maps project ref key (or legacy project id) to a custom display icon. */
+  projectIcons: z.record(z.string(), ProjectCustomIconSchema).default({}),
   /** Path-based auto-categorization is off by default. */
   autoCategorizeEnabled: z.boolean().default(false),
   autoRules: z.array(AutoRuleSchema).default([]),
@@ -82,6 +124,7 @@ export const DEFAULT_CATEGORY_SETTINGS: CategorySettingsValues = {
   projectAssignments: {},
   projectOrderBySection: {},
   workspaceOrderByProject: {},
+  projectIcons: {},
   autoCategorizeEnabled: false,
   autoRules: [],
   showEmptySections: true,
@@ -111,6 +154,54 @@ export const sidebarUiSettings = defineSettings({
 export function getSectionColorHex(color: SectionColorKey | string): string {
   const found = SECTION_COLOR_OPTIONS.find((item) => item.key === color);
   return found ? found.hex : "#64748b";
+}
+
+export function resolveProjectCustomIcon(
+  project: { refKey: string; id: string },
+  settings: CategorySettingsValues,
+): ProjectCustomIcon | null {
+  return settings.projectIcons[project.refKey] ?? settings.projectIcons[project.id] ?? null;
+}
+
+export function extractFirstGraphemeOrEmoji(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return "";
+  }
+  let first = "";
+  try {
+    const SegmenterCtor = (
+      Intl as unknown as {
+        Segmenter?: new (
+          locale?: string,
+          options?: { granularity: "grapheme" },
+        ) => { segment(input: string): Iterable<{ segment: string }> };
+      }
+    ).Segmenter;
+    if (SegmenterCtor) {
+      const segmenter = new SegmenterCtor(undefined, { granularity: "grapheme" });
+      for (const part of segmenter.segment(trimmed)) {
+        first = part.segment;
+        break;
+      }
+    }
+  } catch {
+    first = "";
+  }
+  if (!first) {
+    first = Array.from(trimmed)[0] ?? "";
+  }
+  if (first.length <= 16) {
+    return first;
+  }
+  let capped = "";
+  for (const char of Array.from(first)) {
+    if (capped.length + char.length > 16) {
+      break;
+    }
+    capped += char;
+  }
+  return capped || first.slice(0, 16);
 }
 
 export function normalizePathForMatch(rawPath: string): string {

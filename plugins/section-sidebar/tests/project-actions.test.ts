@@ -1,14 +1,26 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { deflateSync } from "node:zlib";
 import { describe, expect, test } from "bun:test";
 import {
+  CUSTOM_ICON_MAX_PX,
+  clearProjectCustomIconImage,
   expandLocalTildePath,
+  getProjectIcon,
   getProjectIconsBatch,
   isMobileRenderable,
   parseProjectCreateOutput,
   prepareSvgForPluginIcon,
   sanitizeCliError,
+  setProjectCustomIconImage,
 } from "../server/project-actions";
 
 describe("expandLocalTildePath", () => {
@@ -402,5 +414,221 @@ describe("getProjectIconsBatch", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+function crc32(buffer: Buffer): number {
+  let crc = 0xffffffff;
+  for (const byte of buffer) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length, 0);
+  const typeBuffer = Buffer.from(type, "ascii");
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([typeBuffer, data])), 0);
+  return Buffer.concat([length, typeBuffer, data, crc]);
+}
+
+function createSolidPng(
+  width: number,
+  height: number,
+  rgba: readonly [number, number, number, number],
+): Buffer {
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+  const raw = Buffer.alloc((width * 4 + 1) * height);
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * (width * 4 + 1);
+    raw[rowStart] = 0;
+    for (let x = 0; x < width; x += 1) {
+      const offset = rowStart + 1 + x * 4;
+      raw[offset] = rgba[0];
+      raw[offset + 1] = rgba[1];
+      raw[offset + 2] = rgba[2];
+      raw[offset + 3] = rgba[3];
+    }
+  }
+  return Buffer.concat([
+    signature,
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", deflateSync(raw)),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+function readPngDimensions(bytes: Buffer): { width: number; height: number } {
+  return {
+    width: bytes.readUInt32BE(16),
+    height: bytes.readUInt32BE(20),
+  };
+}
+
+async function withTempPaseoHome<T>(
+  run: (paseoHome: string) => Promise<T>,
+): Promise<T> {
+  const previous = process.env.PASEO_HOME;
+  const paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-sidebar-home-"));
+  process.env.PASEO_HOME = paseoHome;
+  try {
+    return await run(paseoHome);
+  } finally {
+    if (previous === undefined) {
+      delete process.env.PASEO_HOME;
+    } else {
+      process.env.PASEO_HOME = previous;
+    }
+    await rm(paseoHome, { recursive: true, force: true });
+  }
+}
+
+describe("custom project icon images", () => {
+  test("normalizes and saves SVG data URIs, invalidates cache, and clears them", async () => {
+    await withTempPaseoHome(async (paseoHome) => {
+      const rootDir = path.join(paseoHome, "project-root");
+      await mkdir(rootDir, { recursive: true });
+      const projectId = `svg-icon-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const rawSvg = `<?xml version="1.0" encoding="UTF-8"?>
+<!-- Generator: Adobe Illustrator -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
+  <style>
+    .a { fill: #124356; }
+    @media (prefers-color-scheme: dark) { .a { fill: #ffffff; } }
+  </style>
+  <path class="a" d="M0 0h20v20z"/>
+</svg>`;
+      const dataUri = `data:image/svg+xml;base64,${Buffer.from(rawSvg, "utf8").toString("base64")}`;
+
+      // Populate the empty cache before creating the custom icon.
+      const before = await getProjectIcon({ projectId, rootPath: rootDir });
+      expect(before).toEqual({ dataUri: null, svg: null });
+
+      const setResult = await setProjectCustomIconImage({ projectId, dataUri });
+      expect(setResult.ok).toBe(true);
+      expect(setResult.revision).toBeTruthy();
+      expect(setResult.error).toBeNull();
+
+      const iconsDir = path.join(
+        paseoHome,
+        "plugin-settings",
+        "section-sidebar",
+        "project-icons",
+      );
+      const savedPath = path.join(iconsDir, `${projectId}.svg`);
+      const savedSvg = await readFile(savedPath, "utf8");
+      expect(savedSvg).not.toContain("<style");
+      expect(savedSvg).not.toContain("#ffffff");
+      expect(savedSvg).toContain('fill="#124356"');
+      expect(savedSvg).toContain('width="20"');
+      expect(savedSvg).toContain('height="20"');
+
+      const afterSave = await getProjectIcon({ projectId, rootPath: rootDir });
+      expect(afterSave.svg).toBe(savedSvg);
+      expect(afterSave.dataUri?.startsWith("data:image/svg+xml")).toBe(true);
+
+      const clearResult = await clearProjectCustomIconImage({ projectId });
+      expect(clearResult).toEqual({ ok: true, error: null });
+
+      const afterClear = await getProjectIcon({ projectId, rootPath: rootDir });
+      expect(afterClear).toEqual({ dataUri: null, svg: null });
+      const remainingEntries = await readdir(iconsDir).catch(() => []);
+      expect(
+        remainingEntries.filter((name) => name.startsWith(`${projectId}.`)),
+      ).toEqual([]);
+    });
+  });
+
+  test("downscales large raster PNGs to fit 64px via sips on macOS", async () => {
+    await withTempPaseoHome(async (paseoHome) => {
+      const sourcePath = path.join(paseoHome, "large-icon.png");
+      const originalPng = createSolidPng(128, 96, [83, 64, 214, 255]);
+      await writeFile(sourcePath, originalPng);
+      const projectId = `png-icon-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+      const result = await setProjectCustomIconImage({ projectId, sourcePath });
+      expect(result.ok).toBe(true);
+      expect(result.revision).toBeTruthy();
+      expect(result.error).toBeNull();
+
+      const outputPath = path.join(
+        paseoHome,
+        "plugin-settings",
+        "section-sidebar",
+        "project-icons",
+        `${projectId}.png`,
+      );
+      const outputBytes = await readFile(outputPath);
+      const dimensions = readPngDimensions(outputBytes);
+      if (process.platform === "darwin") {
+        expect(CUSTOM_ICON_MAX_PX).toBe(64);
+        expect(dimensions).toEqual({ width: 64, height: 48 });
+      } else {
+        expect(dimensions).toEqual({ width: 128, height: 96 });
+      }
+    });
+  });
+
+  test("rejects path traversal project ids and invalid SVG content", async () => {
+    await withTempPaseoHome(async (paseoHome) => {
+      const validSvgDataUri = `data:image/svg+xml;base64,${Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>',
+        "utf8",
+      ).toString("base64")}`;
+
+      for (const badProjectId of ["../escape", "a/b", "a\\b", "..", "."]) {
+        const result = await setProjectCustomIconImage({
+          projectId: badProjectId,
+          dataUri: validSvgDataUri,
+        });
+        expect(result.ok).toBe(false);
+        expect(result.revision).toBeNull();
+        expect(result.error).toBeTruthy();
+
+        const clearResult = await clearProjectCustomIconImage({
+          projectId: badProjectId,
+        });
+        expect(clearResult.ok).toBe(false);
+      }
+
+      const projectId = `invalid-svg-${Date.now()}`;
+      const invalidDataUri = `data:image/svg+xml;base64,${Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+        "utf8",
+      ).toString("base64")}`;
+      const invalidResult = await setProjectCustomIconImage({
+        projectId,
+        dataUri: invalidDataUri,
+      });
+      expect(invalidResult).toEqual({
+        ok: false,
+        revision: null,
+        error: "INVALID_SVG",
+      });
+      const escapedPath = path.join(
+        paseoHome,
+        "plugin-settings",
+        "section-sidebar",
+        "project-icons",
+        "../escape.svg",
+      );
+      const escapedEntries = await readdir(path.dirname(escapedPath)).catch(
+        () => [],
+      );
+      expect(escapedEntries).not.toContain("escape.svg");
+    });
   });
 });

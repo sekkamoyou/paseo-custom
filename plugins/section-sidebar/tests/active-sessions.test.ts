@@ -2,11 +2,14 @@ import { describe, expect, test } from "bun:test";
 import {
   ACTIVE_INDICATOR_PRIORITY,
   ACTIVE_SESSIONS_SECTION_ID,
+  ACTIVE_STATUS_ORDER,
+  classifyActiveAgentStatus,
   compareActiveWorkspaces,
   getOnlineHostIdSet,
   isActiveOrAttentionAgent,
   isActiveOrAttentionWorkspace,
   isHostOnline,
+  resolveActiveStatusFilter,
   summarizeActiveIndicators,
 } from "../shared/active-sessions";
 
@@ -27,6 +30,7 @@ function agent(overrides: Record<string, unknown>) {
     background: false,
     status: "running",
     requiresAttention: false,
+    attentionReason: null,
     ...overrides,
   } as never;
 }
@@ -40,6 +44,90 @@ describe("active session constants", () => {
       attention: 2,
       running: 3,
     });
+    expect(ACTIVE_STATUS_ORDER).toEqual([
+      "needs_input",
+      "failed",
+      "attention",
+      "running",
+    ]);
+  });
+});
+
+describe("classifyActiveAgentStatus", () => {
+  test("classifies permission requests as needs_input with highest precedence", () => {
+    expect(
+      classifyActiveAgentStatus(
+        agent({ requiresAttention: true, attentionReason: "permission" }),
+      ),
+    ).toBe("needs_input");
+    expect(
+      classifyActiveAgentStatus(
+        agent({
+          status: "error",
+          requiresAttention: true,
+          attentionReason: "permission",
+        }),
+      ),
+    ).toBe("needs_input");
+  });
+
+  test("classifies error status and error attention as failed", () => {
+    expect(classifyActiveAgentStatus(agent({ status: "error" }))).toBe(
+      "failed",
+    );
+    expect(
+      classifyActiveAgentStatus(
+        agent({
+          status: "idle",
+          requiresAttention: true,
+          attentionReason: "error",
+        }),
+      ),
+    ).toBe("failed");
+  });
+
+  test("classifies other attention reasons as attention and default as running", () => {
+    expect(
+      classifyActiveAgentStatus(
+        agent({
+          status: "idle",
+          requiresAttention: true,
+          attentionReason: "finished",
+        }),
+      ),
+    ).toBe("attention");
+    expect(
+      classifyActiveAgentStatus(
+        agent({ status: "idle", requiresAttention: true, attentionReason: null }),
+      ),
+    ).toBe("attention");
+    expect(classifyActiveAgentStatus(agent({ status: "running" }))).toBe(
+      "running",
+    );
+    expect(classifyActiveAgentStatus(agent({ status: "initializing" }))).toBe(
+      "running",
+    );
+  });
+});
+
+describe("resolveActiveStatusFilter", () => {
+  test("keeps all and returns selected only when its count is positive", () => {
+    const counts = {
+      needs_input: 0,
+      failed: 1,
+      attention: 2,
+      running: 3,
+    };
+    expect(resolveActiveStatusFilter("all", counts)).toBe("all");
+    expect(resolveActiveStatusFilter("needs_input", counts)).toBe("all");
+    expect(resolveActiveStatusFilter("failed", counts)).toBe("failed");
+    expect(resolveActiveStatusFilter("attention", counts)).toBe("attention");
+    expect(resolveActiveStatusFilter("running", counts)).toBe("running");
+  });
+
+  test("falls back to all when counts are empty or missing the selected status", () => {
+    expect(resolveActiveStatusFilter("failed", {})).toBe("all");
+    expect(resolveActiveStatusFilter("running", { running: 0 })).toBe("all");
   });
 });
 

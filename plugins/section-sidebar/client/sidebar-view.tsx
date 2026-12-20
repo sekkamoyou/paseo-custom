@@ -40,16 +40,22 @@ import {
 } from "react-native";
 import {
   ACTIVE_SESSIONS_SECTION_ID,
+  ACTIVE_STATUS_ORDER,
+  type ActiveStatusFilter,
+  type ActiveStatusKey,
+  classifyActiveAgentStatus,
   compareActiveWorkspaces,
   getOnlineHostIdSet,
   isActiveOrAttentionAgent,
   isActiveOrAttentionWorkspace,
   isHostOnline,
+  resolveActiveStatusFilter,
   summarizeActiveIndicators,
 } from "../shared/active-sessions";
 import {
   type CategorySection,
   type CategorySettingsValues,
+  type ProjectCustomIcon,
   UNASSIGNED_SECTION_ID,
   applySavedOrder,
   applySavedWorkspaceOrder,
@@ -58,10 +64,16 @@ import {
   getSectionColorHex,
   insertKeyRelative,
   reorderKeys,
+  resolveProjectCustomIcon,
   resolveProjectSection,
 } from "../shared/categories";
 import { detectNewProjectRefs } from "../shared/project-inbox";
-import { projectCreateRpc, projectDeleteRpc } from "../shared/rpc";
+import {
+  projectCreateRpc,
+  projectDeleteRpc,
+  projectIconClearRpc,
+  projectIconSetRpc,
+} from "../shared/rpc";
 import { AddProjectModal } from "./add-project-modal";
 import { AssignProjectModal } from "./assign-modal";
 import { messages } from "./i18n";
@@ -70,6 +82,7 @@ import {
   type ProjectIconDescriptor,
   ProjectIconsProvider,
 } from "./project-icon";
+import { ProjectIconModal } from "./project-icon-modal";
 import { QuickAssignToast } from "./quick-assign-toast";
 import {
   AgentActionsModal,
@@ -1643,6 +1656,10 @@ function ProjectGroupItem({
     },
     settings,
   );
+  const customIcon = resolveProjectCustomIcon(
+    { refKey: project.ref.key, id: project.ref.id },
+    settings,
+  );
   const showActions = compact || hovered;
 
   const isDraggingSelf = projectDrag.dragState?.draggingKey === project.ref.key;
@@ -1751,7 +1768,7 @@ function ProjectGroupItem({
             size={12}
             color={theme.colors.foregroundMuted}
           />
-          <ProjectIcon project={project} size={18} />
+          <ProjectIcon project={project} size={18} customIcon={customIcon} />
           <SidebarText
             numberOfLines={1}
             style={[styles.projectName, { color: theme.colors.foreground }]}
@@ -1891,6 +1908,7 @@ interface FallbackProjectGroupItemProps {
   workspaceRefs: readonly WorkspaceRef[];
   savedWorkspaceOrder?: readonly string[];
   agentsByWorkspaceKey: ReadonlyMap<string, readonly AgentRef[]>;
+  settings: CategorySettingsValues;
   theme: PluginTheme;
   compact: boolean;
   collapsed: boolean;
@@ -1916,6 +1934,7 @@ function FallbackProjectGroupItem({
   workspaceRefs,
   savedWorkspaceOrder,
   agentsByWorkspaceKey,
+  settings,
   theme,
   compact,
   collapsed,
@@ -1965,6 +1984,10 @@ function FallbackProjectGroupItem({
     primaryHostId && firstWorkspace.hostId !== primaryHostId
       ? hostLabelById.get(firstWorkspace.hostId) ?? firstWorkspace.hostId
       : null;
+  const customIcon = resolveProjectCustomIcon(
+    { refKey: syntheticProject.ref.key, id: syntheticProject.ref.id },
+    settings,
+  );
   const showActions = compact || hovered;
 
   const isDraggingSelf = projectDrag.dragState?.draggingKey === projectKey;
@@ -2073,7 +2096,7 @@ function FallbackProjectGroupItem({
             size={12}
             color={theme.colors.foregroundMuted}
           />
-          <ProjectIcon project={syntheticProject} size={18} />
+          <ProjectIcon project={syntheticProject} size={18} customIcon={customIcon} />
           <SidebarText
             numberOfLines={1}
             style={[styles.projectName, { color: theme.colors.foreground }]}
@@ -2367,9 +2390,13 @@ interface ActiveSessionsHeaderProps {
   icon: string;
   accentColor: string;
   count: number;
+  counts: Readonly<Record<ActiveStatusKey, number>>;
+  selectedStatus: ActiveStatusFilter;
   isCollapsed: boolean;
   theme: PluginTheme;
   onToggle(): void;
+  onExpand(): void;
+  onSelectStatus(status: ActiveStatusFilter): void;
 }
 
 function ActiveSessionsHeader({
@@ -2377,13 +2404,42 @@ function ActiveSessionsHeader({
   icon,
   accentColor,
   count,
+  counts,
+  selectedStatus,
   isCollapsed,
   theme,
   onToggle,
+  onExpand,
+  onSelectStatus,
 }: ActiveSessionsHeaderProps) {
   const { t } = useTranslation(messages);
   const [hovered, setHovered] = useState(false);
   const headerBg = hovered ? `${accentColor}20` : `${accentColor}14`;
+  const visibleStatuses = ACTIVE_STATUS_ORDER.filter(
+    (status) => counts[status] > 0,
+  );
+
+  const handleAllChipPress = () => {
+    if (selectedStatus === "all") {
+      onToggle();
+      return;
+    }
+    onSelectStatus("all");
+    if (isCollapsed) {
+      onExpand();
+    }
+  };
+
+  const handleStatusChipPress = (status: ActiveStatusKey) => {
+    if (selectedStatus === status) {
+      onSelectStatus("all");
+      return;
+    }
+    onSelectStatus(status);
+    if (isCollapsed) {
+      onExpand();
+    }
+  };
 
   return (
     <View
@@ -2397,42 +2453,137 @@ function ActiveSessionsHeader({
         },
       ]}
     >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={t("sidebar.toggleSectionLabel", { title })}
-        onPress={onToggle}
-        style={({ pressed }) => [
-          styles.sectionHeaderLeft,
-          { opacity: pressed ? 0.75 : 1 },
-        ]}
-      >
-        <Icon
-          name={isCollapsed ? "ChevronRight" : "ChevronDown"}
-          size={12}
-          color={accentColor}
-        />
-        <View style={[styles.sectionIconBadge, { backgroundColor: `${accentColor}28` }]}>
-          <Icon name={icon} size={12} color={accentColor} />
-        </View>
-        <SidebarText
-          numberOfLines={1}
-          style={[styles.sectionTitle, { color: theme.colors.foreground }]}
+      <View style={[styles.sectionHeaderLeft, styles.activeHeaderLeft]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("sidebar.toggleSectionLabel", { title })}
+          onPress={onToggle}
+          style={({ pressed }) => [
+            styles.activeHeaderToggle,
+            { opacity: pressed ? 0.75 : 1 },
+          ]}
         >
-          {title}
-        </SidebarText>
-        <View style={[styles.sectionCountBadge, { backgroundColor: `${accentColor}26` }]}>
-          <SidebarText style={[styles.sectionCountText, { color: accentColor }]}>
+          <Icon
+            name={isCollapsed ? "ChevronRight" : "ChevronDown"}
+            size={12}
+            color={accentColor}
+          />
+          <View style={[styles.sectionIconBadge, { backgroundColor: `${accentColor}28` }]}>
+            <Icon name={icon} size={12} color={accentColor} />
+          </View>
+          <SidebarText
+            numberOfLines={1}
+            style={[styles.sectionTitle, { color: theme.colors.foreground }]}
+          >
+            {title}
+          </SidebarText>
+        </Pressable>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${t("common.all")} ${count}`}
+          onPress={handleAllChipPress}
+          style={({ pressed }) => [
+            styles.sectionCountBadge,
+            {
+              backgroundColor:
+                selectedStatus === "all"
+                  ? `${accentColor}26`
+                  : theme.colors.surface2,
+              borderColor:
+                selectedStatus === "all"
+                  ? `${accentColor}66`
+                  : theme.colors.border,
+              borderWidth: 1,
+              opacity: pressed ? 0.75 : 1,
+            },
+          ]}
+        >
+          <SidebarText
+            style={[
+              styles.sectionCountText,
+              {
+                color:
+                  selectedStatus === "all"
+                    ? accentColor
+                    : theme.colors.foregroundMuted,
+              },
+            ]}
+          >
             {count}
           </SidebarText>
-        </View>
-        {isCollapsed ? (
+        </Pressable>
+
+        {isCollapsed && visibleStatuses.length === 0 ? (
           <PulsingDot
             size={6}
             color={accentColor}
             style={styles.sectionActivityDot}
           />
         ) : null}
-      </Pressable>
+      </View>
+
+      {visibleStatuses.length > 0 ? (
+        <View style={styles.activeHeaderStatusChips}>
+          {visibleStatuses.map((status) => {
+            const countForStatus = counts[status];
+            const selected = selectedStatus === status;
+            const statusColor = getIndicatorColor(status, theme);
+            const statusLabel =
+              status === "needs_input"
+                ? t("status.needsInput")
+                : status === "failed"
+                  ? t("status.failed")
+                  : status === "attention"
+                    ? t("status.attention")
+                    : t("status.running");
+            const chipLabel = `${statusLabel} ${countForStatus}`;
+            return (
+              <Pressable
+                key={status}
+                accessibilityRole="button"
+                accessibilityLabel={chipLabel}
+                {...(Platform.OS === "web"
+                  ? ({ title: chipLabel } as unknown as Record<string, never>)
+                  : {})}
+                onPress={() => handleStatusChipPress(status)}
+                style={({ pressed }) => [
+                  styles.activeHeaderStatusChip,
+                  {
+                    backgroundColor: selected
+                      ? `${statusColor}28`
+                      : `${statusColor}14`,
+                    borderColor: selected ? statusColor : `${statusColor}38`,
+                    opacity: pressed ? 0.75 : 1,
+                  },
+                ]}
+              >
+                {status === "running" ? (
+                  <RunningSpinner size={9} color={statusColor} />
+                ) : (
+                  <View
+                    style={[
+                      styles.activeHeaderStatusDot,
+                      { backgroundColor: statusColor },
+                    ]}
+                  />
+                )}
+                <SidebarText
+                  style={[
+                    styles.activeHeaderStatusCount,
+                    {
+                      color: statusColor,
+                      opacity: selected ? 1 : 0.85,
+                    },
+                  ]}
+                >
+                  {countForStatus}
+                </SidebarText>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -2450,6 +2601,8 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
     const category = useCategorySettings();
     const createProjectRpc = useRpc(projectCreateRpc);
     const deleteProjectRpc = useRpc(projectDeleteRpc);
+    const setProjectIconRpc = useRpc(projectIconSetRpc);
+    const clearProjectIconRpc = useRpc(projectIconClearRpc);
     const allProjectRefs = useProjects();
     const toast = useToast();
     const splitBridge = useSplitBridge();
@@ -2464,6 +2617,9 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
     const [selectedHostId, setSelectedHostId] = useState<string | null>(null);
     const [searchOpen, setSearchOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState("");
+    const [searchInputKey, setSearchInputKey] = useState(0);
+    const [activeStatusFilter, setActiveStatusFilter] =
+      useState<ActiveStatusFilter>("all");
 
     const [sectionModalOpen, setSectionModalOpen] = useState(false);
     const [editingSection, setEditingSection] = useState<CategorySection | null>(null);
@@ -2478,6 +2634,8 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
     const [quickAssignQueue, setQuickAssignQueue] = useState<readonly ProjectRef[]>([]);
     const [assigningQuickProject, setAssigningQuickProject] = useState(false);
     const [assignModalProject, setAssignModalProject] =
+      useState<PluginProjectSnapshot | null>(null);
+    const [projectIconModalProject, setProjectIconModalProject] =
       useState<PluginProjectSnapshot | null>(null);
     const [renamingProject, setRenamingProject] =
       useState<PluginProjectSnapshot | null>(null);
@@ -2596,6 +2754,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
         JSON.stringify([
           project.hostId,
           project.ref.id,
+          project.ref.key,
           project.rootPath,
           project.iconRevision ?? "",
         ]),
@@ -2606,15 +2765,23 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
       for (const group of projectIconGroups) {
         try {
           const parsed: unknown = JSON.parse(group.key);
-          if (!Array.isArray(parsed) || parsed.length < 4) {
+          if (!Array.isArray(parsed) || parsed.length < 5) {
             continue;
           }
-          const [hostId, projectId, rootPath, iconRevision] = parsed;
+          const [hostId, projectId, refKey, rootPath, iconRevision] = parsed;
           if (
             typeof hostId !== "string" ||
             typeof projectId !== "string" ||
+            typeof refKey !== "string" ||
             typeof rootPath !== "string"
           ) {
+            continue;
+          }
+          const customIcon = resolveProjectCustomIcon(
+            { refKey, id: projectId },
+            category.values,
+          );
+          if (customIcon && customIcon.kind !== "image") {
             continue;
           }
           descriptors.push({
@@ -2625,13 +2792,15 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
               typeof iconRevision === "string" && iconRevision.length > 0
                 ? iconRevision
                 : null,
+            customIconRevision:
+              customIcon?.kind === "image" ? customIcon.revision : null,
           });
         } catch {
           // Ignore malformed group keys.
         }
       }
       return descriptors;
-    }, [projectIconGroups]);
+    }, [projectIconGroups, category.values]);
 
     const basePathSuggestionsByHost = useMemo(
       () =>
@@ -2775,6 +2944,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
       hosts: activeHostFilter,
       where: matchesActiveWorkspace,
       groupBy: (workspace) => workspace.indicator as string,
+      orderBy: compareActiveWorkspaces,
     });
 
     const activeOrphanAgentGroups = useAgents({
@@ -2783,13 +2953,58 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
         isActiveOrAttentionAgent(agent) &&
         isHostOnline(agent.hostId, onlineHostIds, hosts.length) &&
         !visibleWorkspaceKeySet.has(agent.workspace.key),
-      groupBy: (agent) =>
-        agent.requiresAttention
-          ? "attention"
-          : agent.status === "error"
-            ? "failed"
-            : "running",
+      groupBy: (agent) => classifyActiveAgentStatus(agent),
+      orderBy: compareAgents,
     });
+
+    const activeWorkspacesByStatus = useMemo(() => {
+      const map = new Map<ActiveStatusKey, readonly WorkspaceRef[]>();
+      for (const group of activeWorkspaceIndicatorGroups) {
+        map.set(group.key as ActiveStatusKey, group.items);
+      }
+      return map;
+    }, [activeWorkspaceIndicatorGroups]);
+
+    const activeOrphansByStatus = useMemo(() => {
+      const map = new Map<ActiveStatusKey, readonly AgentRef[]>();
+      for (const group of activeOrphanAgentGroups) {
+        map.set(group.key as ActiveStatusKey, group.items);
+      }
+      return map;
+    }, [activeOrphanAgentGroups]);
+
+    const activeCountsByStatus = useMemo(() => {
+      const counts: Record<ActiveStatusKey, number> = {
+        needs_input: 0,
+        failed: 0,
+        attention: 0,
+        running: 0,
+      };
+      for (const group of activeWorkspaceIndicatorGroups) {
+        const status = group.key as ActiveStatusKey;
+        if (status in counts) {
+          counts[status] += group.items.length;
+        }
+      }
+      for (const group of activeOrphanAgentGroups) {
+        const status = group.key as ActiveStatusKey;
+        if (status in counts) {
+          counts[status] += group.items.length;
+        }
+      }
+      return counts;
+    }, [activeWorkspaceIndicatorGroups, activeOrphanAgentGroups]);
+
+    const effectiveActiveStatusFilter = resolveActiveStatusFilter(
+      activeStatusFilter,
+      activeCountsByStatus,
+    );
+
+    useEffect(() => {
+      if (effectiveActiveStatusFilter !== activeStatusFilter) {
+        setActiveStatusFilter("all");
+      }
+    }, [effectiveActiveStatusFilter, activeStatusFilter]);
 
     const activeOrphanAgentRefs = useMemo(() => {
       const refs: AgentRef[] = [];
@@ -2800,6 +3015,15 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
       }
       return refs;
     }, [activeOrphanAgentGroups]);
+
+    const filteredActiveWorkspaceRefs =
+      effectiveActiveStatusFilter === "all"
+        ? activeWorkspaceRefs
+        : activeWorkspacesByStatus.get(effectiveActiveStatusFilter) ?? [];
+    const filteredActiveOrphanAgentRefs =
+      effectiveActiveStatusFilter === "all"
+        ? activeOrphanAgentRefs
+        : activeOrphansByStatus.get(effectiveActiveStatusFilter) ?? [];
 
     const activeSummary = useMemo(() => {
       const indicators: string[] = [];
@@ -3251,75 +3475,6 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
     return (
       <ProjectIconsProvider projects={projectIconDescriptors}>
         <View style={[styles.root, { backgroundColor: theme.colors.surface0 }]}>
-          <View style={[styles.toolbar, { borderBottomColor: theme.colors.border }]}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("sidebar.addSectionLabel")}
-            onPress={handleOpenAddSection}
-            style={({ pressed }) => [
-              styles.addSectionGhost,
-              { backgroundColor: pressed ? theme.colors.surface1 : "transparent" },
-            ]}
-          >
-            <Icon name="FolderPlus" size={14} color={theme.colors.foregroundMuted} />
-            <SidebarText style={[styles.addSectionText, { color: theme.colors.foregroundMuted }]}>
-              {t("sidebar.addSection")}
-            </SidebarText>
-          </Pressable>
-
-          <View style={styles.toolbarRight}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("sidebar.addProjectLabel")}
-              onPress={() => handleOpenAddProject(null)}
-              style={({ pressed }) => [
-                styles.toolbarIconBtn,
-                { backgroundColor: pressed ? theme.colors.surface1 : "transparent" },
-              ]}
-            >
-              <Icon name="Plus" size={14} color={theme.colors.foregroundMuted} />
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("sidebar.searchLabel")}
-              onPress={() => {
-                setSearchOpen((prev) => {
-                  if (prev) {
-                    setSearchQuery("");
-                  }
-                  return !prev;
-                });
-              }}
-              style={({ pressed }) => [
-                styles.toolbarIconBtn,
-                {
-                  backgroundColor:
-                    searchOpen || pressed ? theme.colors.surface1 : "transparent",
-                },
-              ]}
-            >
-              <Icon
-                name={searchOpen ? "X" : "Search"}
-                size={14}
-                color={
-                  searchOpen ? theme.colors.accent : theme.colors.foregroundMuted
-                }
-              />
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("sidebar.openSettingsLabel")}
-              onPress={openCategoriesSettings}
-              style={({ pressed }) => [
-                styles.toolbarIconBtn,
-                { backgroundColor: pressed ? theme.colors.surface1 : "transparent" },
-              ]}
-            >
-              <Icon name="SlidersHorizontal" size={14} color={theme.colors.foregroundMuted} />
-            </Pressable>
-          </View>
-        </View>
-
         {hosts.length > 1 ? (
           <View style={[styles.hostBar, { borderBottomColor: theme.colors.border }]}>
             <ScrollView
@@ -3415,26 +3570,6 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
           </View>
         ) : null}
 
-        {searchOpen ? (
-          <View style={[styles.searchContainer, { borderBottomColor: theme.colors.border }]}>
-            <TextInput
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-              placeholder={t("sidebar.searchPlaceholder")}
-              placeholderTextColor={theme.colors.foregroundMuted}
-              autoFocus
-              style={[
-                styles.searchInput,
-                {
-                  color: theme.colors.foreground,
-                  backgroundColor: theme.colors.surface1,
-                  borderColor: theme.colors.border,
-                },
-              ]}
-            />
-          </View>
-        ) : null}
-
         {activeTotalCount > 0 ? (
           <View
             style={[
@@ -3450,9 +3585,13 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
               icon={activeSessionsIcon}
               accentColor={activeSessionsAccentColor}
               count={activeTotalCount}
+              counts={activeCountsByStatus}
+              selectedStatus={effectiveActiveStatusFilter}
               isCollapsed={activeSessionsCollapsed}
               theme={theme}
               onToggle={() => toggleSection(ACTIVE_SESSIONS_SECTION_ID)}
+              onExpand={() => toggleSection(ACTIVE_SESSIONS_SECTION_ID)}
+              onSelectStatus={setActiveStatusFilter}
             />
             {!activeSessionsCollapsed ? (
               <ScrollView
@@ -3464,46 +3603,47 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                 nestedScrollEnabled
                 keyboardShouldPersistTaps="handled"
               >
-                {activeWorkspaceRefs.map((workspaceRef) => (
-                  <ActiveWorkspaceRow
-                    key={workspaceRef.key}
-                    workspaceRef={workspaceRef}
-                    primaryAgentRef={
-                      agentsByWorkspaceKey.get(workspaceRef.key)?.[0] ?? null
-                    }
-                    theme={theme}
-                    compact={layout.compact}
-                    isActive={activeWorkspaceKey === workspaceRef.key}
-                    hostLabel={
-                      showRemoteBadges &&
-                      primaryHostId &&
-                      workspaceRef.hostId !== primaryHostId
-                        ? hostLabelById.get(workspaceRef.hostId) ??
-                          workspaceRef.hostId
-                        : null
-                    }
-                    onPress={handleOpenWorkspace}
-                    onEdit={setEditingWorkspace}
-                    onOpenInSplit={onOpenWorkspaceInSplit}
-                  />
-                ))}
-                {activeOrphanAgentRefs.map((agentRef) => (
-                  <StandaloneAgentRow
-                    key={agentRef.key}
-                    agentRef={agentRef}
-                    theme={theme}
-                    compact={layout.compact}
-                    isActive={activeAgentKey === agentRef.key}
-                    hostLabel={
-                      hosts.length > 1
-                        ? hostLabelById.get(agentRef.hostId) ?? agentRef.hostId
-                        : null
-                    }
-                    onPress={handleOpenAgent}
-                    onEdit={setEditingAgent}
-                    onOpenInSplit={onOpenAgentInSplit}
-                  />
-                ))}
+                  {filteredActiveWorkspaceRefs.map((workspaceRef) => (
+                    <ActiveWorkspaceRow
+                      key={workspaceRef.key}
+                      workspaceRef={workspaceRef}
+                      primaryAgentRef={
+                        agentsByWorkspaceKey.get(workspaceRef.key)?.[0] ?? null
+                      }
+                      theme={theme}
+                      compact={layout.compact}
+                      isActive={activeWorkspaceKey === workspaceRef.key}
+                      hostLabel={
+                        showRemoteBadges &&
+                        primaryHostId &&
+                        workspaceRef.hostId !== primaryHostId
+                          ? hostLabelById.get(workspaceRef.hostId) ??
+                            workspaceRef.hostId
+                          : null
+                      }
+                      onPress={handleOpenWorkspace}
+                      onEdit={setEditingWorkspace}
+                      onOpenInSplit={onOpenWorkspaceInSplit}
+                    />
+                  ))}
+                  {filteredActiveOrphanAgentRefs.map((agentRef) => (
+                    <StandaloneAgentRow
+                      key={agentRef.key}
+                      agentRef={agentRef}
+                      theme={theme}
+                      compact={layout.compact}
+                      isActive={activeAgentKey === agentRef.key}
+                      hostLabel={
+                        hosts.length > 1
+                          ? hostLabelById.get(agentRef.hostId) ??
+                            agentRef.hostId
+                          : null
+                      }
+                      onPress={handleOpenAgent}
+                      onEdit={setEditingAgent}
+                      onOpenInSplit={onOpenAgentInSplit}
+                    />
+                  ))}
               </ScrollView>
             ) : null}
           </View>
@@ -3600,6 +3740,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                           workspaceRefs={workspacesByProjectKey.get(projectKey) ?? []}
                           savedWorkspaceOrder={getSavedWorkspaceOrder(projectKey)}
                           agentsByWorkspaceKey={agentsByWorkspaceKey}
+                          settings={category.values}
                           theme={theme}
                           compact={layout.compact}
                           collapsed={
@@ -3721,6 +3862,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                       workspaceRefs={workspacesByProjectKey.get(projectKey) ?? []}
                       savedWorkspaceOrder={getSavedWorkspaceOrder(projectKey)}
                       agentsByWorkspaceKey={agentsByWorkspaceKey}
+                      settings={category.values}
                       theme={theme}
                       compact={layout.compact}
                       collapsed={
@@ -3851,6 +3993,97 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
             onRequestNewSection={handleRequestNewSectionForQuickAssign}
           />
         ) : null}
+
+        {searchOpen ? (
+          <View style={[styles.searchContainer, { borderTopColor: theme.colors.border }]}>
+            <TextInput
+              key={searchInputKey}
+              defaultValue=""
+              onChangeText={setSearchQuery}
+              placeholder={t("sidebar.searchPlaceholder")}
+              placeholderTextColor={theme.colors.foregroundMuted}
+              autoFocus
+              style={[
+                styles.searchInput,
+                {
+                  color: theme.colors.foreground,
+                  backgroundColor: theme.colors.surface1,
+                  borderColor: theme.colors.border,
+                },
+              ]}
+            />
+          </View>
+        ) : null}
+
+        <View style={[styles.toolbar, { borderTopColor: theme.colors.border }]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("sidebar.addSectionLabel")}
+            onPress={handleOpenAddSection}
+            style={({ pressed }) => [
+              styles.addSectionGhost,
+              { backgroundColor: pressed ? theme.colors.surface1 : "transparent" },
+            ]}
+          >
+            <Icon name="FolderPlus" size={14} color={theme.colors.foregroundMuted} />
+            <SidebarText style={[styles.addSectionText, { color: theme.colors.foregroundMuted }]}>
+              {t("sidebar.addSection")}
+            </SidebarText>
+          </Pressable>
+
+          <View style={styles.toolbarRight}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("sidebar.addProjectLabel")}
+              onPress={() => handleOpenAddProject(null)}
+              style={({ pressed }) => [
+                styles.toolbarIconBtn,
+                { backgroundColor: pressed ? theme.colors.surface1 : "transparent" },
+              ]}
+            >
+              <Icon name="Plus" size={14} color={theme.colors.foregroundMuted} />
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("sidebar.searchLabel")}
+              onPress={() => {
+                if (searchOpen) {
+                  setSearchOpen(false);
+                  setSearchQuery("");
+                } else {
+                  setSearchInputKey((key) => key + 1);
+                  setSearchOpen(true);
+                }
+              }}
+              style={({ pressed }) => [
+                styles.toolbarIconBtn,
+                {
+                  backgroundColor:
+                    searchOpen || pressed ? theme.colors.surface1 : "transparent",
+                },
+              ]}
+            >
+              <Icon
+                name={searchOpen ? "X" : "Search"}
+                size={14}
+                color={
+                  searchOpen ? theme.colors.accent : theme.colors.foregroundMuted
+                }
+              />
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("sidebar.openSettingsLabel")}
+              onPress={openCategoriesSettings}
+              style={({ pressed }) => [
+                styles.toolbarIconBtn,
+                { backgroundColor: pressed ? theme.colors.surface1 : "transparent" },
+              ]}
+            >
+              <Icon name="SlidersHorizontal" size={14} color={theme.colors.foregroundMuted} />
+            </Pressable>
+          </View>
+        </View>
 
         <SectionModal
           open={sectionModalOpen}
@@ -3998,6 +4231,15 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                 }
               : undefined
           }
+          onRequestEditIcon={
+            assignModalProject
+              ? () => {
+                  const target = assignModalProject;
+                  setAssignModalProject(null);
+                  setProjectIconModalProject(target);
+                }
+              : undefined
+          }
           onDeleteProject={
             assignModalProject
               ? async () => {
@@ -4040,6 +4282,112 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                 }
               : undefined
           }
+        />
+
+        <ProjectIconModal
+          open={projectIconModalProject !== null}
+          onOpenChange={(open) => {
+            if (!open) {
+              setProjectIconModalProject(null);
+            }
+          }}
+          theme={theme}
+          project={projectIconModalProject}
+          currentIcon={
+            projectIconModalProject
+              ? resolveProjectCustomIcon(
+                  {
+                    refKey: projectIconModalProject.ref.key,
+                    id: projectIconModalProject.ref.id,
+                  },
+                  category.values,
+                )
+              : null
+          }
+          hostLabel={
+            projectIconModalProject &&
+            hosts.length > 1 &&
+            primaryHostId &&
+            projectIconModalProject.hostId !== primaryHostId
+              ? hostLabelById.get(projectIconModalProject.hostId) ??
+                projectIconModalProject.hostId
+              : null
+          }
+          isRemoteHost={Boolean(
+            primaryHostId &&
+              projectIconModalProject &&
+              projectIconModalProject.hostId !== primaryHostId,
+          )}
+          saving={category.isSaving}
+          onSaveIcon={async (icon: ProjectCustomIcon) => {
+            if (!projectIconModalProject) {
+              return { ok: false };
+            }
+            const ok = await category.setProjectCustomIcon(
+              {
+                refKey: projectIconModalProject.ref.key,
+                id: projectIconModalProject.ref.id,
+              },
+              icon,
+            );
+            return { ok };
+          }}
+          onSaveImage={async ({ dataUri, sourcePath }) => {
+            if (!projectIconModalProject) {
+              return { ok: false };
+            }
+            try {
+              const res = await setProjectIconRpc({
+                projectId: projectIconModalProject.ref.id,
+                hostId: projectIconModalProject.hostId,
+                dataUri,
+                sourcePath,
+              });
+              if (!res.ok || !res.revision) {
+                return { ok: false, error: res.error };
+              }
+              const ok = await category.setProjectCustomIcon(
+                {
+                  refKey: projectIconModalProject.ref.key,
+                  id: projectIconModalProject.ref.id,
+                },
+                { kind: "image", revision: res.revision },
+              );
+              return ok ? { ok: true } : { ok: false };
+            } catch (err) {
+              return {
+                ok: false,
+                error: err instanceof Error ? err.message : null,
+              };
+            }
+          }}
+          onRestoreDefault={async () => {
+            if (!projectIconModalProject) {
+              return { ok: false };
+            }
+            try {
+              const res = await clearProjectIconRpc({
+                projectId: projectIconModalProject.ref.id,
+                hostId: projectIconModalProject.hostId,
+              });
+              if (!res.ok && res.error !== "REMOTE_UNSUPPORTED") {
+                return { ok: false, error: res.error };
+              }
+              const ok = await category.setProjectCustomIcon(
+                {
+                  refKey: projectIconModalProject.ref.key,
+                  id: projectIconModalProject.ref.id,
+                },
+                null,
+              );
+              return ok ? { ok: true } : { ok: false };
+            } catch (err) {
+              return {
+                ok: false,
+                error: err instanceof Error ? err.message : null,
+              };
+            }
+          }}
         />
 
         <AddProjectModal
@@ -4118,7 +4466,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: 8,
     paddingVertical: 6,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderTopWidth: StyleSheet.hairlineWidth,
     gap: 6,
   },
   addSectionGhost: {
@@ -4184,7 +4532,7 @@ const styles = StyleSheet.create({
   searchContainer: {
     paddingHorizontal: 8,
     paddingVertical: 6,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
   searchInput: {
     borderWidth: 1,
@@ -4214,6 +4562,42 @@ const styles = StyleSheet.create({
   activeSessionsScroll: {
     flexGrow: 0,
     flexShrink: 1,
+  },
+  activeHeaderLeft: {
+    minWidth: 0,
+  },
+  activeHeaderToggle: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  activeHeaderStatusChips: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    gap: 4,
+    flexShrink: 0,
+  },
+  activeHeaderStatusChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  activeHeaderStatusCount: {
+    fontSize: 10,
+    fontWeight: "700",
+    fontVariant: ["tabular-nums"],
+  },
+  activeHeaderStatusDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
   activeRunningStatusRow: {
     flexDirection: "row",

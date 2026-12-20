@@ -1,18 +1,22 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
+  clearProjectCustomIconImage,
   createProject,
   deleteProject,
   getProjectIcon,
   getProjectIconsBatch,
   renameAgent,
   renameProject,
+  setProjectCustomIconImage,
 } from "./server/project-actions";
 import { categorySettings } from "./shared/categories";
 import {
   agentRenameRpc,
   projectCreateRpc,
   projectDeleteRpc,
+  projectIconClearRpc,
   projectIconRpc,
+  projectIconSetRpc,
   projectIconsBatchRpc,
   projectRenameRpc,
 } from "./shared/rpc";
@@ -20,6 +24,8 @@ import {
 export default function contribute(server: PluginServerContext) {
   server.registerSettings(categorySettings);
   server.handle(projectIconRpc, getProjectIcon);
+  server.handle(projectIconSetRpc, setProjectCustomIconImage);
+  server.handle(projectIconClearRpc, clearProjectCustomIconImage);
   server.handle(projectIconsBatchRpc, getProjectIconsBatch);
   server.handle(projectCreateRpc, createProject);
   server.handle(projectRenameRpc, renameProject);

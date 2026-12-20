@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useTranslation } from "@getpaseo/plugin/client";
 import { Icon, Modal, TextInput } from "@getpaseo/plugin/client/ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import {
   type CategorySection,
@@ -33,21 +33,49 @@ export function SectionModal({
 }: SectionModalProps) {
   const { t } = useTranslation(messages);
   const isEditing = Boolean(initialSection);
-  const [name, setName] = useState(initialSection?.name ?? "");
+  const [defaultValue, setDefaultValue] = useState(initialSection?.name ?? "");
+  const [inputKey, setInputKey] = useState(0);
+  const nameRef = useRef("");
+  const [hasName, setHasName] = useState(
+    (initialSection?.name ?? "").trim().length > 0,
+  );
   const [icon, setIcon] = useState<SectionIconName>(initialSection?.icon ?? "Folder");
   const [color, setColor] = useState<SectionColorKey>(initialSection?.color ?? "blue");
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const wasOpenRef = useRef(false);
+  const lastSectionIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (open) {
-      setName(initialSection?.name ?? "");
+    const sectionId = initialSection?.id ?? null;
+    const shouldReset =
+      open && (!wasOpenRef.current || sectionId !== lastSectionIdRef.current);
+    if (shouldReset) {
+      const nextName = initialSection?.name ?? "";
+      nameRef.current = nextName;
+      setDefaultValue(nextName);
+      setHasName(nextName.trim().length > 0);
+      setInputKey((key) => key + 1);
       setIcon(initialSection?.icon ?? "Folder");
       setColor(initialSection?.color ?? "blue");
       setConfirmingDelete(false);
     }
-  }, [open, initialSection]);
+    wasOpenRef.current = open;
+    lastSectionIdRef.current = open ? sectionId : null;
+  }, [
+    open,
+    initialSection?.id,
+    initialSection?.name,
+    initialSection?.icon,
+    initialSection?.color,
+  ]);
 
-  const trimmed = name.trim();
+  const submitName = () => {
+    const trimmed = nameRef.current.trim();
+    if (!trimmed || saving) {
+      return;
+    }
+    void onSave({ name: trimmed, icon, color });
+  };
 
   return (
     <Modal
@@ -61,17 +89,17 @@ export function SectionModal({
             {t("sectionModal.nameLabel")}
           </Text>
           <TextInput
-            value={name}
-            onChangeText={setName}
+            key={inputKey}
+            defaultValue={defaultValue}
+            onChangeText={(next) => {
+              nameRef.current = next;
+              setHasName(next.trim().length > 0);
+            }}
             placeholder={t("sectionModal.namePlaceholder")}
             placeholderTextColor={theme.colors.foregroundMuted}
             autoFocus
             returnKeyType="done"
-            onSubmitEditing={() => {
-              if (trimmed && !saving) {
-                void onSave({ name: trimmed, icon, color });
-              }
-            }}
+            onSubmitEditing={submitName}
             style={[
               styles.input,
               {
@@ -219,13 +247,13 @@ export function SectionModal({
             </Pressable>
             <Pressable
               accessibilityRole="button"
-              disabled={!trimmed || saving}
-              onPress={() => void onSave({ name: trimmed, icon, color })}
+              disabled={!hasName || saving}
+              onPress={submitName}
               style={[
                 styles.button,
                 {
                   backgroundColor:
-                    !trimmed || saving ? theme.colors.surface2 : theme.colors.accent,
+                    !hasName || saving ? theme.colors.surface2 : theme.colors.accent,
                 },
               ]}
             >
@@ -234,7 +262,7 @@ export function SectionModal({
                   styles.buttonText,
                   {
                     color:
-                      !trimmed || saving
+                      !hasName || saving
                         ? theme.colors.foregroundMuted
                         : theme.colors.accentForeground,
                   },

@@ -8,6 +8,7 @@ import {
   type CategorySettingsValues,
   DEFAULT_CATEGORY_SETTINGS,
   EXPLICIT_UNASSIGNED,
+  type ProjectCustomIcon,
   type SectionColorKey,
   type SectionIconName,
   UNASSIGNED_SECTION_ID,
@@ -179,6 +180,29 @@ export function useCategorySettings() {
     [update],
   );
 
+  const setProjectCustomIcon = useCallback(
+    async (
+      project: { refKey: string; id: string },
+      icon: ProjectCustomIcon | null,
+    ): Promise<boolean> => {
+      return update((current) => {
+        const nextIcons = { ...current.projectIcons };
+        // Remove any legacy id key to keep one canonical entry per project.
+        delete nextIcons[project.id];
+        if (icon === null) {
+          delete nextIcons[project.refKey];
+        } else {
+          nextIcons[project.refKey] = icon;
+        }
+        return {
+          ...current,
+          projectIcons: nextIcons,
+        };
+      });
+    },
+    [update],
+  );
+
   const setAutoCategorizeEnabled = useCallback(
     async (enabled: boolean) => {
       return update((current) => ({
@@ -311,6 +335,7 @@ export function useCategorySettings() {
     deleteSection,
     moveSection,
     assignProject,
+    setProjectCustomIcon,
     setAutoCategorizeEnabled,
     addAutoRule,
     deleteAutoRule,
