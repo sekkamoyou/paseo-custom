@@ -1,6 +1,12 @@
 import { expect, mock, test } from "bun:test";
 import { PluginWorkspaceUnavailableError, type PluginWorkspaceLayout } from "@getpaseo/plugin/client";
-import { createSplitViewBridge, registerSplitViewBridge, type SplitViewBridgeApi } from "../client/split-bridge";
+import {
+  createSplitViewBridge,
+  isCustomSidebarActive,
+  registerSplitViewBridge,
+  subscribeCustomSidebarActive,
+  type SplitViewBridgeApi,
+} from "../client/split-bridge";
 
 const bridgeKey = Symbol.for("paseo-custom.split-view.v1");
 const listenersKey = Symbol.for("paseo-custom.split-view.v1.listeners");
@@ -8,6 +14,29 @@ const globals = globalThis as typeof globalThis & {
   [bridgeKey]?: SplitViewBridgeApi;
   [listenersKey]?: Set<() => void>;
 };
+const customSidebarCountKey = Symbol.for(
+  "paseo-custom.split-view.v1.custom-sidebar-count",
+);
+const customSidebarListenersKey = Symbol.for(
+  "paseo-custom.split-view.v1.custom-sidebar-listeners",
+);
+const customSidebarGlobals = globalThis as typeof globalThis & {
+  [customSidebarCountKey]?: number;
+  [customSidebarListenersKey]?: Set<() => void>;
+};
+
+function setCustomSidebarCount(count: number) {
+  if (count <= 0) {
+    delete customSidebarGlobals[customSidebarCountKey];
+  } else {
+    customSidebarGlobals[customSidebarCountKey] = count;
+  }
+  for (const listener of [
+    ...(customSidebarGlobals[customSidebarListenersKey] ?? []),
+  ]) {
+    listener();
+  }
+}
 
 test("publishes the bridge and notifies subscribers when it starts and stops", () => {
   const bridge: SplitViewBridgeApi = { version: 1, openAgentBeside: () => ({ ok: true }) };
@@ -80,4 +109,60 @@ test("reports an unavailable workspace separately from other errors", () => {
   expect(failed.openAgentBeside(input)).toEqual({
     ok: false, errorCode: "FAILED", error: "Failed",
   });
+});
+
+test("tracks ref-counted custom sidebar mounts through the runtime Symbol protocol", () => {
+  delete customSidebarGlobals[customSidebarCountKey];
+  delete customSidebarGlobals[customSidebarListenersKey];
+  const listener = mock(() => isCustomSidebarActive());
+  const unsubscribe = subscribeCustomSidebarActive(listener);
+  try {
+    expect(isCustomSidebarActive()).toBe(false);
+
+    setCustomSidebarCount(1);
+    expect(isCustomSidebarActive()).toBe(true);
+
+    // Overlapping mount: still active.
+    setCustomSidebarCount(2);
+    expect(isCustomSidebarActive()).toBe(true);
+
+    // One mount cleaned up while another remains.
+    setCustomSidebarCount(1);
+    expect(isCustomSidebarActive()).toBe(true);
+
+    // Final cleanup returns to inactive.
+    setCustomSidebarCount(0);
+    expect(isCustomSidebarActive()).toBe(false);
+
+    expect(listener.mock.results.map((result) => result.value)).toEqual([
+      true,
+      true,
+      true,
+      false,
+    ]);
+  } finally {
+    unsubscribe();
+    delete customSidebarGlobals[customSidebarCountKey];
+    delete customSidebarGlobals[customSidebarListenersKey];
+  }
+});
+
+test("unsubscribing stops custom sidebar active notifications", () => {
+  delete customSidebarGlobals[customSidebarCountKey];
+  delete customSidebarGlobals[customSidebarListenersKey];
+  const listener = mock(() => {});
+  const unsubscribe = subscribeCustomSidebarActive(listener);
+  try {
+    setCustomSidebarCount(1);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
+    setCustomSidebarCount(0);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(isCustomSidebarActive()).toBe(false);
+  } finally {
+    unsubscribe();
+    delete customSidebarGlobals[customSidebarCountKey];
+    delete customSidebarGlobals[customSidebarListenersKey];
+  }
 });

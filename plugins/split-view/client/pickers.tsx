@@ -12,11 +12,11 @@ import {
   type PluginSidebarItemProps,
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
-import { FlatList, SidebarRow, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { FlatList, Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { messages } from "./i18n";
-import type { SplitViewBridgeApi } from "./split-bridge";
+import { useIsCustomSidebarActive, type SplitViewBridgeApi } from "./split-bridge";
 
 export const SESSION_PICKER_ID = "pick-session";
 
@@ -95,8 +95,59 @@ function TargetPicker({ close, host, openScreen, theme }: PluginPopoverProps) {
   );
 }
 
-export function SplitSidebarItem({ openPopover }: PluginSidebarItemProps) {
-  return <SidebarRow icon="Columns2" onPress={() => openPopover(TargetPicker)} />;
+export function SplitSidebarItem({
+  currentScreen,
+  openPopover,
+  theme,
+}: PluginSidebarItemProps) {
+  const { t } = useTranslation(messages);
+  const [hovered, setHovered] = useState(false);
+  const customSidebarActive = useIsCustomSidebarActive();
+  const active = currentScreen?.screenId === SESSION_PICKER_ID;
+
+  if (customSidebarActive) {
+    return null;
+  }
+
+  return (
+    <View style={styles.sidebarItemWrap}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("name")}
+        onPress={() => openPopover(TargetPicker)}
+        onPointerEnter={() => setHovered(true)}
+        onPointerLeave={() => setHovered(false)}
+        style={({ pressed }) => [
+          styles.sidebarItem,
+          {
+            backgroundColor: active
+              ? theme.colors.surface2
+              : hovered || pressed
+                ? theme.colors.surface1
+                : "transparent",
+          },
+        ]}
+      >
+        <Icon
+          name="Columns2"
+          size={14}
+          color={active ? theme.colors.foreground : theme.colors.foregroundMuted}
+        />
+        <Text
+          selectable={false}
+          numberOfLines={1}
+          style={[
+            styles.sidebarItemText,
+            {
+              color: active ? theme.colors.foreground : theme.colors.foregroundMuted,
+            },
+          ]}
+        >
+          {t("name")}
+        </Text>
+      </Pressable>
+    </View>
+  );
 }
 
 function SessionRow({ agentRef, hostLabel, projectNames, theme, onSelect }: {
@@ -198,4 +249,22 @@ const styles = StyleSheet.create({
   popover: { maxHeight: 360, minWidth: 220, padding: 12, gap: 8 },
   search: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, padding: 10 },
   row: { padding: 10, gap: 3, borderRadius: 8, marginBottom: 4 },
+  sidebarItemWrap: {
+    paddingHorizontal: 8,
+    paddingTop: 6,
+  },
+  sidebarItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 6,
+    width: "100%",
+  },
+  sidebarItemText: {
+    fontSize: 12,
+    fontWeight: "500",
+    flexShrink: 1,
+  },
 });

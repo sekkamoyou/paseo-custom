@@ -1,4 +1,5 @@
 import { PluginWorkspaceUnavailableError, type PluginClientContext } from "@getpaseo/plugin/client";
+import { useSyncExternalStore } from "react";
 
 export interface SplitViewBridgeApi {
   readonly version: 1;
@@ -13,10 +14,40 @@ export interface SplitViewBridgeApi {
 
 const bridgeKey = Symbol.for("paseo-custom.split-view.v1");
 const listenersKey = Symbol.for("paseo-custom.split-view.v1.listeners");
+const customSidebarCountKey = Symbol.for(
+  "paseo-custom.split-view.v1.custom-sidebar-count",
+);
+const customSidebarListenersKey = Symbol.for(
+  "paseo-custom.split-view.v1.custom-sidebar-listeners",
+);
 const globals = globalThis as typeof globalThis & {
   [bridgeKey]?: SplitViewBridgeApi;
   [listenersKey]?: Set<() => void>;
+  [customSidebarCountKey]?: number;
+  [customSidebarListenersKey]?: Set<() => void>;
 };
+
+export function isCustomSidebarActive(): boolean {
+  return (globals[customSidebarCountKey] ?? 0) > 0;
+}
+
+export function subscribeCustomSidebarActive(
+  listener: () => void,
+): () => void {
+  const listeners = (globals[customSidebarListenersKey] ??= new Set());
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function useIsCustomSidebarActive(): boolean {
+  return useSyncExternalStore(
+    subscribeCustomSidebarActive,
+    isCustomSidebarActive,
+    isCustomSidebarActive,
+  );
+}
 
 export function createSplitViewBridge(client: Pick<PluginClientContext, "workspaceLayout">): SplitViewBridgeApi {
   return {
