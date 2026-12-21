@@ -3474,7 +3474,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
 
     return (
       <ProjectIconsProvider projects={projectIconDescriptors}>
-        <View style={[styles.root, { backgroundColor: theme.colors.surface0 }]}>
+        <View style={styles.root}>
         {hosts.length > 1 ? (
           <View style={[styles.hostBar, { borderBottomColor: theme.colors.border }]}>
             <ScrollView
@@ -3575,7 +3575,6 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
             style={[
               styles.activeSessionsPinned,
               {
-                backgroundColor: theme.colors.surface0,
                 borderBottomColor: theme.colors.border,
               },
             ]}
@@ -4016,33 +4015,44 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
         ) : null}
 
         <View style={[styles.toolbar, { borderTopColor: theme.colors.border }]}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("sidebar.addSectionLabel")}
-            onPress={handleOpenAddSection}
-            style={({ pressed }) => [
-              styles.addSectionGhost,
-              { backgroundColor: pressed ? theme.colors.surface1 : "transparent" },
-            ]}
-          >
-            <Icon name="FolderPlus" size={14} color={theme.colors.foregroundMuted} />
-            <SidebarText style={[styles.addSectionText, { color: theme.colors.foregroundMuted }]}>
-              {t("sidebar.addSection")}
-            </SidebarText>
-          </Pressable>
-
-          <View style={styles.toolbarRight}>
+          <View style={styles.toolbarLeft}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("sidebar.addSectionLabel")}
+              onPress={handleOpenAddSection}
+              style={({ pressed }) => [
+                styles.addSectionGhost,
+                { backgroundColor: pressed ? theme.colors.surface1 : "transparent" },
+              ]}
+            >
+              <Icon name="FolderPlus" size={14} color={theme.colors.foregroundMuted} />
+              <SidebarText
+                numberOfLines={1}
+                style={[styles.addSectionText, { color: theme.colors.foregroundMuted }]}
+              >
+                {t("sidebar.addSection")}
+              </SidebarText>
+            </Pressable>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t("sidebar.addProjectLabel")}
               onPress={() => handleOpenAddProject(null)}
               style={({ pressed }) => [
-                styles.toolbarIconBtn,
+                styles.addSectionGhost,
                 { backgroundColor: pressed ? theme.colors.surface1 : "transparent" },
               ]}
             >
               <Icon name="Plus" size={14} color={theme.colors.foregroundMuted} />
+              <SidebarText
+                numberOfLines={1}
+                style={[styles.addSectionText, { color: theme.colors.foregroundMuted }]}
+              >
+                {t("sidebar.addProject")}
+              </SidebarText>
             </Pressable>
+          </View>
+
+          <View style={styles.toolbarRight}>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t("sidebar.searchLabel")}
@@ -4405,6 +4415,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
           sections={category.values.sections}
           basePathSuggestionsByHost={basePathSuggestionsByHost}
           saving={creatingProject}
+          compact={layout.compact}
           onSubmit={handleCreateProject}
         />
 
@@ -4469,12 +4480,21 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     gap: 6,
   },
+  toolbarLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    flex: 1,
+    minWidth: 0,
+  },
   addSectionGhost: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-    paddingHorizontal: 8,
+    paddingHorizontal: 6,
     paddingVertical: 5,
+    gap: 4,
+    flexShrink: 1,
+    minWidth: 0,
     borderRadius: 6,
   },
   addSectionText: {

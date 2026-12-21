@@ -65,6 +65,48 @@ export const projectIconsBatchRpc = defineRpc({
   }),
 });
 
+export const projectDirectoriesListRpc = defineRpc({
+  name: "project.directories.list",
+  input: z.object({
+    path: z.string().optional(),
+    hostId: z.string().optional(),
+    showHidden: z.boolean().optional(),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    currentPath: z.string().nullable(),
+    parentPath: z.string().nullable(),
+    homePath: z.string().nullable(),
+    entries: z.array(
+      z.object({
+        name: z.string(),
+        path: z.string(),
+        isGitRepo: z.boolean(),
+      }),
+    ),
+    truncated: z.boolean(),
+    remoteUnsupported: z.boolean(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const projectDirectoryPickRpc = defineRpc({
+  name: "project.directories.pick",
+  input: z.object({
+    initialPath: z.string().optional(),
+    hostId: z.string().optional(),
+    prompt: z.string().optional(),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    path: z.string().nullable(),
+    cancelled: z.boolean(),
+    remoteUnsupported: z.boolean(),
+    unsupported: z.boolean(),
+    error: z.string().nullable(),
+  }),
+});
+
 export const projectCreateRpc = defineRpc({
   name: "project.create",
   input: z.object({

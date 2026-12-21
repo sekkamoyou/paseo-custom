@@ -6,7 +6,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
 import { describe, expect, test } from "bun:test";
@@ -17,6 +17,9 @@ import {
   getProjectIcon,
   getProjectIconsBatch,
   isMobileRenderable,
+  isOsascriptCancelError,
+  listProjectDirectories,
+  normalizePickedDirectoryPath,
   parseProjectCreateOutput,
   prepareSvgForPluginIcon,
   sanitizeCliError,
@@ -346,6 +349,22 @@ describe("prepareSvgForPluginIcon", () => {
     );
   });
 
+  test("strips Illustrator root style containing only enable-background", () => {
+    const result = prepareSvgForPluginIcon(
+      '<svg xmlns="http://www.w3.org/2000/svg" style="enable-background:new 0 0 100 100;" viewBox="0 0 28 28"><path d="M0 0h28v28z"/></svg>',
+    );
+    expect(result).not.toBeNull();
+    expect(result).not.toContain("enable-background");
+    expect(result).toContain('width="28"');
+    expect(result).toContain('height="28"');
+
+    const kept = prepareSvgForPluginIcon(
+      '<svg xmlns="http://www.w3.org/2000/svg" style="fill:red;enable-background:new 0 0 100 100;" viewBox="0 0 28 28"><path d="M0 0h28v28z"/></svg>',
+    );
+    expect(kept).not.toBeNull();
+    expect(kept).toContain("enable-background");
+  });
+
   test("preserves existing width and height attributes and fills only missing ones", () => {
     const both = prepareSvgForPluginIcon(
       '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32" viewBox="0 0 28 28"><path d="M0 0h28v28z"/></svg>',
@@ -630,5 +649,163 @@ describe("custom project icon images", () => {
       );
       expect(escapedEntries).not.toContain("escape.svg");
     });
+  });
+});
+
+describe("listProjectDirectories", () => {
+  test("lists sorted non-hidden subdirectories and detects git repositories", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-sidebar-dirs-"));
+    try {
+      await mkdir(path.join(root, "BetaApp"), { recursive: true });
+      await mkdir(path.join(root, "alpha"), { recursive: true });
+      await mkdir(path.join(root, "gamma"), { recursive: true });
+      await mkdir(path.join(root, "alpha", ".git"), { recursive: true });
+      await mkdir(path.join(root, ".hidden"), { recursive: true });
+      await writeFile(path.join(root, "file.txt"), "file");
+
+      const result = await listProjectDirectories({ path: root });
+      expect(result.ok).toBe(true);
+      expect(result.currentPath).toBe(root);
+      expect(result.entries.map((entry) => entry.name)).toEqual([
+        "alpha",
+        "BetaApp",
+        "gamma",
+      ]);
+      expect(
+        result.entries.find((entry) => entry.name === "alpha")?.isGitRepo,
+      ).toBe(true);
+      expect(
+        result.entries.find((entry) => entry.name === "BetaApp")?.isGitRepo,
+      ).toBe(false);
+      expect(result.entries.some((entry) => entry.name === "file.txt")).toBe(
+        false,
+      );
+      expect(result.entries.some((entry) => entry.name === ".hidden")).toBe(
+        false,
+      );
+      expect(result.parentPath).toBe(path.dirname(root));
+      expect(result.homePath).toBe(homedir());
+      expect(result.truncated).toBe(false);
+      expect(result.remoteUnsupported).toBe(false);
+      expect(result.error).toBeNull();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("includes hidden subdirectories when showHidden is true", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-sidebar-dirs-"));
+    try {
+      await mkdir(path.join(root, ".secret"), { recursive: true });
+      await mkdir(path.join(root, "visible"), { recursive: true });
+
+      const visibleOnly = await listProjectDirectories({ path: root });
+      expect(visibleOnly.entries.map((entry) => entry.name)).toEqual([
+        "visible",
+      ]);
+
+      const withHidden = await listProjectDirectories({
+        path: root,
+        showHidden: true,
+      });
+      expect(withHidden.entries.map((entry) => entry.name)).toEqual(
+        [".secret", "visible"].sort((a, b) =>
+          a.localeCompare(b, undefined, { sensitivity: "base" }),
+        ),
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("falls back to the parent directory for a partial or non-existent child path", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-sidebar-dirs-"));
+    try {
+      const child = path.join(root, "child");
+      const file = path.join(root, "file.txt");
+      await mkdir(child, { recursive: true });
+      await writeFile(file, "file");
+
+      const partial = await listProjectDirectories({
+        path: path.join(child, "missing-folder"),
+      });
+      expect(partial.ok).toBe(true);
+      expect(partial.currentPath).toBe(child);
+      expect(partial.entries).toEqual([]);
+
+      const fromFile = await listProjectDirectories({ path: file });
+      expect(fromFile.ok).toBe(true);
+      expect(fromFile.currentPath).toBe(root);
+      expect(fromFile.entries.map((entry) => entry.name)).toEqual(["child"]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("returns NOT_A_DIRECTORY when neither the path nor its parent is a directory", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-sidebar-dirs-"));
+    try {
+      const invalid = path.join(root, "missing-one", "missing-two");
+      const result = await listProjectDirectories({ path: invalid });
+      expect(result).toEqual({
+        ok: false,
+        currentPath: null,
+        parentPath: null,
+        homePath: homedir(),
+        entries: [],
+        truncated: false,
+        remoteUnsupported: false,
+        error: "NOT_A_DIRECTORY",
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("normalizePickedDirectoryPath", () => {
+  test("trims whitespace, strips trailing slashes, and preserves POSIX root", () => {
+    expect(normalizePickedDirectoryPath("  /Users/alice/Dev/ \n")).toBe(
+      "/Users/alice/Dev",
+    );
+    expect(normalizePickedDirectoryPath("/")).toBe("/");
+    expect(normalizePickedDirectoryPath("///")).toBe("/");
+    expect(normalizePickedDirectoryPath("   \n")).toBeNull();
+    expect(normalizePickedDirectoryPath("")).toBeNull();
+  });
+
+  test("strips Windows trailing separators and preserves drive roots", () => {
+    expect(normalizePickedDirectoryPath("C:\\")).toBe("C:\\");
+    expect(normalizePickedDirectoryPath("C:/")).toBe("C:/");
+    expect(normalizePickedDirectoryPath("C:\\Users\\alice\\")).toBe(
+      "C:\\Users\\alice",
+    );
+    expect(normalizePickedDirectoryPath("C:\\Users\\alice/")).toBe(
+      "C:\\Users\\alice",
+    );
+  });
+});
+
+describe("isOsascriptCancelError", () => {
+  test("recognizes -128 and User canceled errors case-insensitively", () => {
+    expect(
+      isOsascriptCancelError({
+        stderr: "execution error: User canceled. (-128)",
+      }),
+    ).toBe(true);
+    expect(isOsascriptCancelError({ stderr: "execution error: (-128)" })).toBe(
+      true,
+    );
+    expect(isOsascriptCancelError(new Error("USER CANCELED"))).toBe(true);
+  });
+
+  test("returns false for non-cancel errors", () => {
+    expect(
+      isOsascriptCancelError({
+        stderr: "execution error: No user interaction allowed. (-1713)",
+      }),
+    ).toBe(false);
+    expect(isOsascriptCancelError(new Error("boom"))).toBe(false);
+    expect(isOsascriptCancelError(null)).toBe(false);
   });
 });

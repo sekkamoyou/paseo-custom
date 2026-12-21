@@ -5,7 +5,7 @@
     "": {
       "name": "workspace-categories",
       "devDependencies": {
-        "@getpaseo/plugin": "0.20.2",
+        "@getpaseo/plugin": "^0.21.3",
         "@tanstack/react-query": "^5.90.11",
         "@types/react": "~19.2.0",
         "react": "19.1.0",
@@ -86,7 +86,7 @@
 
     "@getpaseo/client": ["@getpaseo/client@0.20.2", "", { "dependencies": { "@getpaseo/protocol": "0.20.2", "@getpaseo/relay": "0.20.2", "ws": "8.20.0", "zod": "4.4.3" } }, "sha512-SwdZwAv7pj0xhRQRTXlDNh7QlT+6GduIEt1usz2XP6vLD2mlhqyqR7cPm/Umdk3PGqVPsjyngvwFZNJY0JsEaA=="],
 
-    "@getpaseo/plugin": ["@getpaseo/plugin@0.20.2", "", { "dependencies": { "@agentclientprotocol/sdk": "1.4.0", "i18next": "26.3.0", "use-sync-external-store": "1.6.0" }, "peerDependencies": { "@getpaseo/client": "0.20.2", "@getpaseo/protocol": "0.20.2", "react": ">=19.1.0 <20", "react-native": ">=0.81.5", "zod": "4.4.3" }, "optionalPeers": ["react-native"] }, "sha512-fp1aAR17XmZsJu+nrzHIu9OwjOW0L0fHDLjGX5QZF5GIt4JvHU4mJnMRENBkV4V9ktQggHFrbaOn0XHtPlxabA=="],
+    "@getpaseo/plugin": ["@getpaseo/plugin@0.21.6", "", { "dependencies": { "@agentclientprotocol/sdk": "1.4.0", "i18next": "26.3.0", "use-sync-external-store": "1.6.0" }, "peerDependencies": { "@getpaseo/client": "0.21.6", "@getpaseo/protocol": "0.21.6", "react": ">=19.1.0 <20", "react-native": ">=0.81.5", "zod": "4.6.7" }, "optionalPeers": ["react-native"] }, "sha512-U/tpdsgeiOJXb71vijIR0S8Mq9RI6teKN9hvJrdFPGHEZrwHy8PabW/44TIgYjgFNMkQslDo/SDIZXeGiSYuFw=="],
 
     "@getpaseo/protocol": ["@getpaseo/protocol@0.20.2", "", { "dependencies": { "semver": "7.8.5", "zod": "4.4.3" } }, "sha512-4aCplNetseX7grdChJj5hDd0VdY++CurN+CTO2NcWKM9KyEU/D4HXWN+slrJpyILFqdxe2XyL373SMb1GX+5Mw=="],
 

@@ -18,6 +18,8 @@ import type {
   agentRenameRpc,
   projectCreateRpc,
   projectDeleteRpc,
+  projectDirectoriesListRpc,
+  projectDirectoryPickRpc,
   projectIconClearRpc,
   projectIconRpc,
   projectIconSetRpc,
@@ -510,6 +512,43 @@ function ensureRootSvgDimensions(svg: string): string {
   return `${nextRootTag}${svg.slice(rootTag.length)}`;
 }
 
+function stripObsoleteRootSvgStyle(svg: string): string {
+  const rootMatch = svg.match(/^<svg\b[^>]*>/i);
+  if (!rootMatch) {
+    return svg;
+  }
+  const rootTag = rootMatch[0];
+  const styleMatch = rootTag.match(
+    /\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i,
+  );
+  if (!styleMatch) {
+    return svg;
+  }
+  const styleValue = styleMatch[1] ?? styleMatch[2] ?? "";
+  const declarations = styleValue
+    .split(";")
+    .map((declaration) => declaration.trim())
+    .filter(Boolean);
+  if (declarations.length === 0) {
+    return svg;
+  }
+  const onlyEnableBackground = declarations.every((declaration) => {
+    const colonIndex = declaration.indexOf(":");
+    if (colonIndex <= 0) {
+      return false;
+    }
+    return (
+      declaration.slice(0, colonIndex).trim().toLowerCase() ===
+      "enable-background"
+    );
+  });
+  if (!onlyEnableBackground) {
+    return svg;
+  }
+  const nextRootTag = rootTag.replace(styleMatch[0], "");
+  return `${nextRootTag}${svg.slice(rootTag.length)}`;
+}
+
 /**
  * Normalizes SVG icon markup so Paseo's strict `findSvgIconProblem` validator
  * accepts real-world exports: strips prolog/comments and inlines safe CSS class
@@ -530,6 +569,7 @@ export function prepareSvgForPluginIcon(rawSvg: string): string | null {
     processed = inlineSvgClassStyles(processed, classRules).trim();
   }
   processed = ensureRootSvgDimensions(processed);
+  processed = stripObsoleteRootSvgStyle(processed);
   if (!processed || findSvgIconProblem(processed) !== null) {
     return null;
   }
@@ -1274,6 +1314,501 @@ export async function clearProjectCustomIconImage({
   await removeCustomProjectIconFiles(projectId);
   invalidateProjectIconCache(projectId);
   return { ok: true, error: null };
+}
+
+export async function listProjectDirectories({
+  path: rawPath,
+  hostId,
+  showHidden,
+}: RpcInput<typeof projectDirectoriesListRpc>): Promise<{
+  ok: boolean;
+  currentPath: string | null;
+  parentPath: string | null;
+  homePath: string | null;
+  entries: Array<{ name: string; path: string; isGitRepo: boolean }>;
+  truncated: boolean;
+  remoteUnsupported: boolean;
+  error: string | null;
+}> {
+  const localServerId = await getLocalServerId();
+  if (hostId && localServerId && hostId !== localServerId) {
+    return {
+      ok: false,
+      currentPath: null,
+      parentPath: null,
+      homePath: null,
+      entries: [],
+      truncated: false,
+      remoteUnsupported: true,
+      error: "REMOTE_UNSUPPORTED",
+    };
+  }
+
+  const homePath = homedir();
+  const trimmed = typeof rawPath === "string" ? rawPath.trim() : "";
+  const candidate = trimmed
+    ? path.resolve(expandLocalTildePath(trimmed, false))
+    : homePath;
+
+  const resolveDirectory = async (target: string): Promise<string | null> => {
+    try {
+      const info = await stat(target);
+      return info.isDirectory() ? target : null;
+    } catch {
+      return null;
+    }
+  };
+
+  let resolvedDir = await resolveDirectory(candidate);
+  if (!resolvedDir) {
+    const parent = path.dirname(candidate);
+    if (parent !== candidate) {
+      resolvedDir = await resolveDirectory(parent);
+    }
+  }
+  if (!resolvedDir) {
+    return {
+      ok: false,
+      currentPath: null,
+      parentPath: null,
+      homePath,
+      entries: [],
+      truncated: false,
+      remoteUnsupported: false,
+      error: "NOT_A_DIRECTORY",
+    };
+  }
+
+  let rawEntries;
+  try {
+    rawEntries = await readdir(resolvedDir, { withFileTypes: true });
+  } catch {
+    return {
+      ok: false,
+      currentPath: null,
+      parentPath: null,
+      homePath,
+      entries: [],
+      truncated: false,
+      remoteUnsupported: false,
+      error: "NOT_A_DIRECTORY",
+    };
+  }
+
+  const directories: Array<{ name: string; path: string }> = [];
+  for (const entry of rawEntries) {
+    if (!showHidden && entry.name.startsWith(".")) {
+      continue;
+    }
+    const entryPath = path.join(resolvedDir, entry.name);
+    let isDirectory = entry.isDirectory();
+    if (!isDirectory && entry.isSymbolicLink()) {
+      try {
+        const info = await stat(entryPath);
+        isDirectory = info.isDirectory();
+      } catch {
+        isDirectory = false;
+      }
+    }
+    if (!isDirectory) {
+      continue;
+    }
+    directories.push({ name: entry.name, path: entryPath });
+  }
+
+  directories.sort((a, b) =>
+    a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+  );
+  const truncated = directories.length > 200;
+  const capped = directories.slice(0, 200);
+  const entries = await Promise.all(
+    capped.map(async (entry) => ({
+      name: entry.name,
+      path: entry.path,
+      isGitRepo: await access(path.join(entry.path, ".git"))
+        .then(() => true)
+        .catch(() => false),
+    })),
+  );
+  const parentDirectory = path.dirname(resolvedDir);
+  const parentPath = parentDirectory !== resolvedDir ? parentDirectory : null;
+
+  return {
+    ok: true,
+    currentPath: resolvedDir,
+    parentPath,
+    homePath,
+    entries,
+    truncated,
+    remoteUnsupported: false,
+    error: null,
+  };
+}
+
+const OS_FOLDER_PICKER_TIMEOUT_MS = 5 * 60 * 1000;
+
+const MACOS_PICK_FOLDER_SCRIPT = `on run argv
+  set promptText to item 1 of argv
+  activate
+  if (count of argv) >= 2 then
+    set defaultDir to POSIX file (item 2 of argv)
+    POSIX path of (choose folder with prompt promptText default location defaultDir)
+  else
+    POSIX path of (choose folder with prompt promptText)
+  end if
+end run`;
+
+export function normalizePickedDirectoryPath(rawPath: string): string | null {
+  const trimmed = rawPath.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (/^\/+$/.test(trimmed)) {
+    return "/";
+  }
+  if (/^[a-zA-Z]:[\\/]$/.test(trimmed)) {
+    return trimmed;
+  }
+  const looksLikeWindowsPath =
+    process.platform === "win32" ||
+    /^[a-zA-Z]:/.test(trimmed) ||
+    trimmed.startsWith("\\\\");
+  const stripped = looksLikeWindowsPath
+    ? trimmed.replace(/[\\/]+$/, "")
+    : trimmed.replace(/\/+$/, "");
+  if (!stripped) {
+    return null;
+  }
+  if (/^[a-zA-Z]:$/.test(stripped)) {
+    return `${stripped}\\`;
+  }
+  return stripped;
+}
+
+export function isOsascriptCancelError(err: unknown): boolean {
+  if (!err) {
+    return false;
+  }
+  const record =
+    typeof err === "object"
+      ? (err as { stderr?: unknown; message?: unknown })
+      : null;
+  const parts: string[] = [];
+  if (record && typeof record.stderr === "string") {
+    parts.push(record.stderr);
+  } else if (Buffer.isBuffer(record?.stderr)) {
+    parts.push(record.stderr.toString("utf8"));
+  }
+  if (record && typeof record.message === "string") {
+    parts.push(record.message);
+  }
+  if (err instanceof Error) {
+    parts.push(err.message);
+  } else if (typeof err === "string") {
+    parts.push(err);
+  }
+  const text = parts.join("\n").toLowerCase();
+  return text.includes("-128") || text.includes("user canceled");
+}
+
+function extractExecStdout(result: unknown): string {
+  if (typeof result === "string") {
+    return result;
+  }
+  if (result && typeof result === "object" && "stdout" in result) {
+    const stdout = (result as { stdout?: unknown }).stdout;
+    if (typeof stdout === "string") {
+      return stdout;
+    }
+    if (Buffer.isBuffer(stdout)) {
+      return stdout.toString("utf8");
+    }
+  }
+  return "";
+}
+
+function isExecEnoent(err: unknown): boolean {
+  if (!err || typeof err !== "object") {
+    return false;
+  }
+  const record = err as { code?: unknown; message?: unknown };
+  return (
+    record.code === "ENOENT" ||
+    (typeof record.message === "string" && record.message.includes("ENOENT"))
+  );
+}
+
+function isExecCancelExitCode(err: unknown): boolean {
+  if (!err || typeof err !== "object") {
+    return false;
+  }
+  const code = (err as { code?: unknown }).code;
+  return code === 1 || code === "1";
+}
+
+export async function pickProjectDirectory({
+  initialPath,
+  hostId,
+  prompt,
+}: RpcInput<typeof projectDirectoryPickRpc>): Promise<{
+  ok: boolean;
+  path: string | null;
+  cancelled: boolean;
+  remoteUnsupported: boolean;
+  unsupported: boolean;
+  error: string | null;
+}> {
+  const localServerId = await getLocalServerId();
+  if (hostId && localServerId && hostId !== localServerId) {
+    return {
+      ok: false,
+      path: null,
+      cancelled: false,
+      remoteUnsupported: true,
+      unsupported: false,
+      error: "REMOTE_UNSUPPORTED",
+    };
+  }
+
+  const promptText =
+    typeof prompt === "string" && prompt.trim().length > 0
+      ? prompt.trim()
+      : "Choose project folder";
+
+  let defaultDir: string | null = null;
+  const trimmedInitialPath =
+    typeof initialPath === "string" ? initialPath.trim() : "";
+  if (trimmedInitialPath) {
+    const candidate = path.resolve(
+      expandLocalTildePath(trimmedInitialPath, false),
+    );
+    const resolveDirectory = async (target: string): Promise<string | null> => {
+      try {
+        const info = await stat(target);
+        return info.isDirectory() ? target : null;
+      } catch {
+        return null;
+      }
+    };
+    defaultDir = await resolveDirectory(candidate);
+    if (!defaultDir) {
+      const parent = path.dirname(candidate);
+      if (parent !== candidate) {
+        defaultDir = await resolveDirectory(parent);
+      }
+    }
+  }
+
+  if (process.platform === "darwin") {
+    try {
+      const result = await execFileAsync(
+        "osascript",
+        [
+          "-e",
+          MACOS_PICK_FOLDER_SCRIPT,
+          promptText,
+          ...(defaultDir ? [defaultDir] : []),
+        ],
+        { timeout: OS_FOLDER_PICKER_TIMEOUT_MS },
+      );
+      const picked = normalizePickedDirectoryPath(extractExecStdout(result));
+      if (!picked) {
+        return {
+          ok: false,
+          path: null,
+          cancelled: false,
+          remoteUnsupported: false,
+          unsupported: true,
+          error: "OS_PICKER_UNAVAILABLE",
+        };
+      }
+      return {
+        ok: true,
+        path: picked,
+        cancelled: false,
+        remoteUnsupported: false,
+        unsupported: false,
+        error: null,
+      };
+    } catch (err) {
+      if (isOsascriptCancelError(err)) {
+        return {
+          ok: false,
+          path: null,
+          cancelled: true,
+          remoteUnsupported: false,
+          unsupported: false,
+          error: null,
+        };
+      }
+      return {
+        ok: false,
+        path: null,
+        cancelled: false,
+        remoteUnsupported: false,
+        unsupported: true,
+        error: sanitizeCliError(err, "OS_PICKER_UNAVAILABLE"),
+      };
+    }
+  }
+
+  if (process.platform === "win32") {
+    const powershellScript = [
+      "Add-Type -AssemblyName System.Windows.Forms",
+      "$dialog = New-Object System.Windows.Forms.FolderBrowserDialog",
+      "if ($env:PASEO_PICK_PROMPT) { $dialog.Description = $env:PASEO_PICK_PROMPT }",
+      "if ($env:PASEO_PICK_INITIAL_DIR) { $dialog.SelectedPath = $env:PASEO_PICK_INITIAL_DIR }",
+      "if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dialog.SelectedPath) }",
+    ].join("; ");
+    try {
+      const result = await execFileAsync(
+        "powershell.exe",
+        ["-NoProfile", "-STA", "-Command", powershellScript],
+        {
+          timeout: OS_FOLDER_PICKER_TIMEOUT_MS,
+          env: {
+            ...process.env,
+            PASEO_PICK_INITIAL_DIR: defaultDir ?? "",
+            PASEO_PICK_PROMPT: promptText,
+          },
+        },
+      );
+      const picked = normalizePickedDirectoryPath(extractExecStdout(result));
+      if (!picked) {
+        return {
+          ok: false,
+          path: null,
+          cancelled: true,
+          remoteUnsupported: false,
+          unsupported: false,
+          error: null,
+        };
+      }
+      return {
+        ok: true,
+        path: picked,
+        cancelled: false,
+        remoteUnsupported: false,
+        unsupported: false,
+        error: null,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        path: null,
+        cancelled: false,
+        remoteUnsupported: false,
+        unsupported: true,
+        error: sanitizeCliError(err, "OS_PICKER_UNAVAILABLE"),
+      };
+    }
+  }
+
+  if (process.platform === "linux") {
+    const zenityArgs = [
+      "--file-selection",
+      "--directory",
+      ...(defaultDir ? [`--filename=${defaultDir}/`] : []),
+      ...(promptText ? ["--title", promptText] : []),
+    ];
+    const kdialogArgs = [
+      "--getexistingdirectory",
+      ...(defaultDir ? [defaultDir] : []),
+      ...(promptText ? ["--title", promptText] : []),
+    ];
+
+    const runLinuxPicker = async (
+      bin: string,
+      args: string[],
+    ): Promise<{
+      ok: boolean;
+      path: string | null;
+      cancelled: boolean;
+      remoteUnsupported: boolean;
+      unsupported: boolean;
+      error: string | null;
+    }> => {
+      const result = await execFileAsync(bin, args, {
+        timeout: OS_FOLDER_PICKER_TIMEOUT_MS,
+      });
+      const picked = normalizePickedDirectoryPath(extractExecStdout(result));
+      if (!picked) {
+        return {
+          ok: false,
+          path: null,
+          cancelled: true,
+          remoteUnsupported: false,
+          unsupported: false,
+          error: null,
+        };
+      }
+      return {
+        ok: true,
+        path: picked,
+        cancelled: false,
+        remoteUnsupported: false,
+        unsupported: false,
+        error: null,
+      };
+    };
+
+    try {
+      return await runLinuxPicker("zenity", zenityArgs);
+    } catch (err) {
+      if (isExecCancelExitCode(err)) {
+        return {
+          ok: false,
+          path: null,
+          cancelled: true,
+          remoteUnsupported: false,
+          unsupported: false,
+          error: null,
+        };
+      }
+      const zenityEnoent = isExecEnoent(err);
+      try {
+        return await runLinuxPicker("kdialog", kdialogArgs);
+      } catch (kdErr) {
+        if (isExecCancelExitCode(kdErr)) {
+          return {
+            ok: false,
+            path: null,
+            cancelled: true,
+            remoteUnsupported: false,
+            unsupported: false,
+            error: null,
+          };
+        }
+        if (zenityEnoent && isExecEnoent(kdErr)) {
+          return {
+            ok: false,
+            path: null,
+            cancelled: false,
+            remoteUnsupported: false,
+            unsupported: true,
+            error: "OS_PICKER_UNAVAILABLE",
+          };
+        }
+        return {
+          ok: false,
+          path: null,
+          cancelled: false,
+          remoteUnsupported: false,
+          unsupported: true,
+          error: sanitizeCliError(kdErr, "OS_PICKER_UNAVAILABLE"),
+        };
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    path: null,
+    cancelled: false,
+    remoteUnsupported: false,
+    unsupported: true,
+    error: "OS_PICKER_UNAVAILABLE",
+  };
 }
 
 async function resolvePaseoBinary(): Promise<string> {

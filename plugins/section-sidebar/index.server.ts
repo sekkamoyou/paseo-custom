@@ -5,6 +5,8 @@ import {
   deleteProject,
   getProjectIcon,
   getProjectIconsBatch,
+  listProjectDirectories,
+  pickProjectDirectory,
   renameAgent,
   renameProject,
   setProjectCustomIconImage,
@@ -14,6 +16,8 @@ import {
   agentRenameRpc,
   projectCreateRpc,
   projectDeleteRpc,
+  projectDirectoriesListRpc,
+  projectDirectoryPickRpc,
   projectIconClearRpc,
   projectIconRpc,
   projectIconSetRpc,
@@ -27,6 +31,8 @@ export default function contribute(server: PluginServerContext) {
   server.handle(projectIconSetRpc, setProjectCustomIconImage);
   server.handle(projectIconClearRpc, clearProjectCustomIconImage);
   server.handle(projectIconsBatchRpc, getProjectIconsBatch);
+  server.handle(projectDirectoriesListRpc, listProjectDirectories);
+  server.handle(projectDirectoryPickRpc, pickProjectDirectory);
   server.handle(projectCreateRpc, createProject);
   server.handle(projectRenameRpc, renameProject);
   server.handle(projectDeleteRpc, deleteProject);

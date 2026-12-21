@@ -1,6 +1,9 @@
 import type { PluginProjectSnapshot } from "@getpaseo/plugin";
 import { useHosts, useRpc } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/ui";
+import {
+  Icon,
+  ProjectIcon as PaseoProjectIcon,
+} from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   createContext,
@@ -73,6 +76,8 @@ interface ProjectIconsContextValue {
 
 const EMPTY_PROJECT_ICONS: Record<string, ProjectIconEntry> = {};
 const ProjectIconsContext = createContext<ProjectIconsContextValue | null>(null);
+
+export const HAS_NATIVE_PROJECT_ICON = typeof PaseoProjectIcon === "function";
 
 export function ProjectIconsProvider({
   projects,
@@ -277,6 +282,10 @@ export function ProjectIcon({
     (shouldFallbackToIndividual ? data : undefined);
   const svg = iconEntry?.svg ?? null;
   const dataUri = iconEntry?.dataUri ?? null;
+  const imageSource = useMemo(
+    () => (dataUri ? { uri: dataUri } : null),
+    [dataUri],
+  );
   const canRenderDataUri =
     Boolean(dataUri) &&
     (Platform.OS === "web" || !dataUri!.startsWith("data:image/svg+xml"));
@@ -286,6 +295,10 @@ export function ProjectIcon({
   }, [dataUri, svg]);
 
   const borderRadius = Math.max(4, Math.round(size * 0.24));
+  const imageStyle = useMemo(
+    () => ({ width: size, height: size, borderRadius }),
+    [size, borderRadius],
+  );
 
   if (customIcon?.kind === "preset") {
     const colorHex = getSectionColorHex(customIcon.color);
@@ -339,33 +352,26 @@ export function ProjectIcon({
   }
 
   if (svg) {
+    return <Icon icon={{ svg }} size={size} />;
+  }
+
+  if (canRenderDataUri && imageSource && !imageError) {
     return (
-      <View
-        style={[
-          styles.imageWrap,
-          { width: size, height: size, borderRadius: Math.max(4, Math.round(size * 0.24)) },
-        ]}
-      >
-        <Icon icon={{ svg }} size={size} />
-      </View>
+      <Image
+        source={imageSource}
+        style={imageStyle}
+        onError={() => setImageError(true)}
+      />
     );
   }
 
-  if (canRenderDataUri && dataUri && !imageError) {
+  if (HAS_NATIVE_PROJECT_ICON) {
     return (
-      <View
-        style={[
-          styles.imageWrap,
-          { width: size, height: size, borderRadius: Math.max(4, Math.round(size * 0.24)) },
-        ]}
-      >
-        <Image
-          source={{ uri: dataUri }}
-          style={{ width: size, height: size }}
-          resizeMode="contain"
-          onError={() => setImageError(true)}
-        />
-      </View>
+      <PaseoProjectIcon
+        project={project.ref}
+        size={size}
+        displayName={project.displayName}
+      />
     );
   }
 
