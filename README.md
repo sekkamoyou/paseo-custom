@@ -8,9 +8,10 @@ Custom plugins monorepo for [Paseo](https://paseo.sh). Each directory under `plu
 
 | Plugin | Path | Description |
 | --- | --- | --- |
-| `section-sidebar` | [`plugins/section-sidebar`](./plugins/section-sidebar) | Organizes projects and workspaces into custom collapsible sections (e.g. Work / Personal) with drag-and-drop reordering, right-click editing, multi-host filtering, automatic project icons, per-project custom icons (preset icon with color, emoji, or 64px auto-resized image), optional path-based auto-categorization, direct project creation with section selection, a bottom quick-assign toast for projects added via Paseo's stock UI, a pinned Active sessions overview, and EN/KO/JA localization. |
+| `section-sidebar` | [`plugins/section-sidebar`](./plugins/section-sidebar) | Organizes projects and workspaces into custom collapsible sections (e.g. Work / Personal) with drag-and-drop reordering, right-click editing, multi-host filtering, automatic project icons, per-project custom icons (preset icon with color, emoji, or 64px auto-resized image), optional path-based auto-categorization, direct project creation with section selection and folder browsing (native OS folder picker on desktop plus inline directory browser fallback), a bottom quick-assign toast for projects added via Paseo's stock UI, a pinned Active sessions overview, and EN/KO/JA localization. |
 | `split-view` | [`plugins/split-view`](./plugins/split-view) | Opens sessions side by side in Paseo’s native workspace panes from the Command Center or default sidebar. |
 | `generative-ui` | [`plugins/generative-ui`](./plugins/generative-ui) | Lets any model provider render visual Generative UI widgets (SVG diagrams, charts, gauges, calculators, sliders, simulators, and live previews) directly inline in chat from `generative-ui` code blocks. Off by default with zero prompt or tool injection when off, configurable in settings, with a composer toggle, a `Generative UI` status pill above the input box (colored icon when on, monochrome when off), and sandboxed `HtmlFrame` rendering. |
+| `usage-sidebar` | [`plugins/usage-sidebar`](./plugins/usage-sidebar) | Shows resident multi-provider usage mini-meters in the sidebar footer with provider SVG icons, progress bars, optional pace markers, reset countdowns beside item names, custom pinned item names, and localized period labels (`5h`, `Weekly`, `Monthly`, `Rolling`). Clicking the header or any meter opens a native modal overview with an optional full-screen dashboard, Used/Remaining % switching, manual refresh, pinning/reordering, inline renaming of pinned items, and hiding/unhiding accounts; localized in EN/KO/JA. |
 
 With Section Sidebar and Split View enabled, Section Sidebar adds **Open in split view** to workspace and standalone session rows. Each plugin can be installed and used independently.
 
@@ -29,6 +30,7 @@ Paste the source string for any plugin you want:
 - `git:sekkamoyou/paseo-custom:plugins/section-sidebar`
 - `git:sekkamoyou/paseo-custom:plugins/split-view`
 - `git:sekkamoyou/paseo-custom:plugins/generative-ui`
+- `git:sekkamoyou/paseo-custom:plugins/usage-sidebar`
 
 ### Install from CLI (GitHub)
 
@@ -41,6 +43,9 @@ paseo plugin enable split-view
 
 paseo plugin add git:sekkamoyou/paseo-custom:plugins/generative-ui
 paseo plugin enable generative-ui
+
+paseo plugin add git:sekkamoyou/paseo-custom:plugins/usage-sidebar
+paseo plugin enable usage-sidebar
 ```
 
 ### Install from a local clone
@@ -54,6 +59,9 @@ paseo plugin enable split-view
 
 paseo plugin add /path/to/paseo-custom/plugins/generative-ui
 paseo plugin enable generative-ui
+
+paseo plugin add /path/to/paseo-custom/plugins/usage-sidebar
+paseo plugin enable usage-sidebar
 ```
 
 After enabling `section-sidebar`, select **Section Sidebar** (**섹션 사이드바** / **セクションサイドバー**) in **Settings → Sidebar → Sidebar view**. After enabling `generative-ui`, Generative UI is **OFF by default**. Turn it on per chat with the **Generative UI** toggle in the composer or by clicking the **Generative UI** pill above the input box, or enable **Enable Generative UI by default** in **Settings → Plugins → Generative UI**.
@@ -67,6 +75,7 @@ paseo plugin update --check --all
 paseo plugin update section-sidebar
 paseo plugin update split-view
 paseo plugin update generative-ui
+paseo plugin update usage-sidebar
 ```
 
 Local directory installs are updated directly with `paseo plugin reload <plugin-id>`. See [CHANGELOG.md](./CHANGELOG.md) for release history.

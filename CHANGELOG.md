@@ -5,6 +5,12 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 
 ## `section-sidebar`
 
+### `0.5.0` (2026-12-21)
+- **OS folder picker & inline directory browser**: Added a **Browse** button inside the Add Project modal that opens the native OS folder dialog on desktop local hosts (macOS Finder `choose folder`, Windows PowerShell `FolderBrowserDialog`, Linux `zenity`/`kdialog`) and falls back automatically to an inline directory browser (parent/home navigation, folder filter, hidden-folder toggle, and `.git` badges) on mobile, remote hosts, or unsupported environments.
+- **Bottom toolbar layout**: Moved **Add project** right beside **Add section** on the left side of the bottom sidebar toolbar.
+- **Sidebar background inheritance**: Removed hardcoded `surface0` fills from the sidebar root and pinned Active sessions container so the sidebar seamlessly inherits Paseo's native `surfaceSidebar` canvas on both desktop and mobile.
+- **Android project icon rendering & native fallback**: Switched plugin icon rendering to direct `<Icon>` and memoized `<Image>` without clipping wrappers, stripped Illustrator `enable-background` root SVG styles, and added Paseo's native `<ProjectIcon>` as a fallback when the local scanner finds no favicon (e.g. remote hosts).
+
 ### `0.4.0` (2026-12-20)
 - **Custom project icons (with 64px auto-resizing)**: Added a per-project icon editor (reachable from Manage project → Change icon) supporting Lucide icon presets + colors, emojis, and custom images (web file picker with 64×64 client Canvas downscaling + local path with macOS `sips` 64px PNG downscaling + SVG normalization, instant revision cache sync across Mac/Android/iOS, and Restore default).
 - **Inline active-session status filtering**: Integrated right-aligned compact status filter chips (running spinner/colored dots + counts) and a clickable total All chip directly into the pinned Active sessions header so each status (`needs_input`, `failed`, `attention`, `running`) can be filtered in one tap without adding a second row.
@@ -44,3 +50,9 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 ### `0.1.0` (2026-12-15)
 - Initial release enabling any Paseo LLM provider to render visual Generative UI widgets (inline SVG diagrams, charts, gauges, calculators, sliders, simulators, and live previews) directly inside chat replies using `generative-ui` code blocks and Paseo's sandboxed `HtmlFrame`.
 - Off by default with zero prompt or tool injection when disabled; configurable per chat via the composer toggle or the native `Generative UI` pill above the input box (colored icon when on, muted monochrome when off) with automatic idle-session reload, plus global defaults in plugin settings and EN/KO/JA localization.
+
+## `usage-sidebar`
+
+### `0.1.0` (2026-12-21)
+- Initial release adding resident multi-provider usage mini-meters to the Paseo sidebar footer with provider SVG icons, progress bars, optional pace markers, inline reset countdowns beside item names, and localized period labels (`5h`/`5시간`/`5時間`, `Weekly`/`주간`/`週間`, `Monthly`/`월간`/`月間`, including `Rolling` windows).
+- Clicking the header or any mini-meter opens a native Paseo `<Modal>` overview (with optional full-screen dashboard expansion and Command Center shortcut) supporting Used % / Remaining % switching, manual `--refresh`, pinning and reordering windows, inline renaming of pinned items (Android Hangul IME safe), hiding/unhiding accounts, and EN/KO/JA localization.

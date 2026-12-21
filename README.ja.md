@@ -8,9 +8,10 @@
 
 | プラグイン | パス | 説明 |
 | --- | --- | --- |
-| `section-sidebar` | [`plugins/section-sidebar`](./plugins/section-sidebar) | プロジェクトとワークスペースを仕事・個人などの折りたたみ可能なカスタムセクションに整理します。ドラッグ＆ドロップによる並び替え・セクション移動、右クリック編集、マルチホストフィルター、プロジェクトアイコン自動検出、プロジェクト別カスタムアイコン（色付きプリセットアイコン・絵文字・自動で64pxに縮小される画像）、パスベースの自動分類（デフォルト無効）、セクションを選んでのプロジェクト直接追加、Paseo 標準 UI から追加したプロジェクト向けの下部クイック割り当てトースト、上部に固定表示される折りたたみ可能なアクティブセッション概要、英語・韓国語・日本語に対応しています。 |
+| `section-sidebar` | [`plugins/section-sidebar`](./plugins/section-sidebar) | プロジェクトとワークスペースを仕事・個人などの折りたたみ可能なカスタムセクションに整理します。ドラッグ＆ドロップによる並び替え・セクション移動、右クリック編集、マルチホストフィルター、プロジェクトアイコン自動検出、プロジェクト別カスタムアイコン（色付きプリセットアイコン・絵文字・自動で64pxに縮小される画像）、パスベースの自動分類（デフォルト無効）、セクションを選んでのプロジェクト直接追加とフォルダー参照（デスクトップのネイティブ OS フォルダー選択とインラインフォルダーブラウザーへのフォールバック）、Paseo 標準 UI から追加したプロジェクト向けの下部クイック割り当てトースト、上部に固定表示される折りたたみ可能なアクティブセッション概要、英語・韓国語・日本語に対応しています。 |
 | `split-view` | [`plugins/split-view`](./plugins/split-view) | コマンドセンターや標準サイドバーから、別のセッションを Paseo 標準のワークスペースペインに並べて開きます。 |
 | `generative-ui` | [`plugins/generative-ui`](./plugins/generative-ui) | あらゆる LLM プロバイダーが `generative-ui` コードブロックから SVG 図解・チャート・ゲージ・計算機・スライダー・シミュレーター・ライブプレビューなどの視覚的ウィジェットをチャット本文に直接表示できます。デフォルトはオフで、オフのときはプロンプトもツールも一切注入しません。入力欄のトグル、入力欄上の `Generative UI` ステータスピル（オンで有彩色／オフで無彩色アイコン）、サンドボックス化された `HtmlFrame`、チャット別の個別設定に対応します。 |
+| `usage-sidebar` | [`plugins/usage-sidebar`](./plugins/usage-sidebar) | サイドバー下部に複数プロバイダーの使用量ミニメーターを常駐表示します。プロバイダー SVG アイコン、進捗バー、オプションのペースマーカー、項目名横のリセットカウントダウン、カスタム固定項目名、ローカライズされた期間ラベル（`5時間`、`週間`、`月間`、`ローリング`）に対応します。ヘッダーやメーターをクリックすると、フルスクリーンダッシュボード拡張と Command Center ショートカットを備えたネイティブモーダル概要が開き、使用率/残量％切替、手動更新、固定・並べ替え、固定項目の名前変更（Android ハングル IME 対応）、アカウントの表示/非表示切替、英語・韓国語・日本語に対応します。 |
 
 セクションサイドバーとスプリットビューを有効にすると、セクションサイドバーのワークスペースと独立セッションに **分割ビューで開く** が追加されます。各プラグインは単独でもインストールして使用できます。
 
@@ -29,6 +30,7 @@ paseo daemon config set pluginsEnabled true
 - `git:sekkamoyou/paseo-custom:plugins/section-sidebar`
 - `git:sekkamoyou/paseo-custom:plugins/split-view`
 - `git:sekkamoyou/paseo-custom:plugins/generative-ui`
+- `git:sekkamoyou/paseo-custom:plugins/usage-sidebar`
 
 ### CLI から GitHub 経由でインストール
 
@@ -41,6 +43,9 @@ paseo plugin enable split-view
 
 paseo plugin add git:sekkamoyou/paseo-custom:plugins/generative-ui
 paseo plugin enable generative-ui
+
+paseo plugin add git:sekkamoyou/paseo-custom:plugins/usage-sidebar
+paseo plugin enable usage-sidebar
 ```
 
 ### ローカルクローンからインストール
@@ -54,6 +59,9 @@ paseo plugin enable split-view
 
 paseo plugin add /path/to/paseo-custom/plugins/generative-ui
 paseo plugin enable generative-ui
+
+paseo plugin add /path/to/paseo-custom/plugins/usage-sidebar
+paseo plugin enable usage-sidebar
 ```
 
 `section-sidebar` を有効にしたあと、**Settings → Sidebar → Sidebar view** で **セクションサイドバー** を選択すると適用されます。`generative-ui` を有効にするとデフォルトは **オフ** です。入力欄の **Generative UI** トグル、または入力欄上の **Generative UI** ピルをクリックしてチャットごとに切り替えられ、**Settings → Plugins → Generative UI** で **デフォルトで Generative UI を有効にする** をオンにすることもできます。
@@ -67,6 +75,7 @@ paseo plugin update --check --all
 paseo plugin update section-sidebar
 paseo plugin update split-view
 paseo plugin update generative-ui
+paseo plugin update usage-sidebar
 ```
 
 ローカルディレクトリからインストールしている場合は `paseo plugin reload <plugin-id>` で即時反映できます。変更履歴は [CHANGELOG.md](./CHANGELOG.md) を参照してください。
