@@ -60,3 +60,10 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 ### `0.1.0` (2026-12-21)
 - Initial release adding resident multi-provider usage mini-meters to the Paseo sidebar footer with provider SVG icons, progress bars, optional pace markers, inline reset countdowns beside item names, and localized period labels (`5h`/`5시간`/`5時間`, `Weekly`/`주간`/`週間`, `Monthly`/`월간`/`月間`, including `Rolling` windows).
 - Clicking the header or any mini-meter opens a native Paseo `<Modal>` overview (with optional full-screen dashboard expansion and Command Center shortcut) supporting Used % / Remaining % switching, manual `--refresh`, pinning and reordering windows, inline renaming of pinned items (Android Hangul IME safe), hiding/unhiding accounts, and EN/KO/JA localization.
+
+## `prompt-suggestions`
+
+### `0.1.0` (2026-12-24)
+- **Composer next-prompt predictions**: Automatically predicts the user's likely follow-up prompt whenever an interactive agent finishes a turn (`agent.turn.after`) and displays a clickable suggestion pill directly above the composer input box (`addComposerPillItem`) with zero extra API keys (uses Paseo's hidden `background: true, autoArchive: true` helper agent with automatic fastest-model selection or a user-chosen `provider/model`).
+- **`Tab` acceptance & re-appear on clear**: Press `Tab` (customizable in Settings → Shortcuts, shown as a native `<Shortcut>` keycap) or click the pill to fill and focus the composer; hides automatically while typing, reappears if you clear the input box, clears on the next turn (`agent.turn.before`), and dismisses explicitly via `X`.
+- **Multilingual detection & settings**: Detects Korean, Japanese, and English from the latest user turn (stripping short quoted snippets, code blocks, URLs, and pasted error logs) and prompts natively in the detected language matching the user's tone, with Settings for enable/disable, model selection, language override, loading indicator, timeout, Command Center regeneration, and full EN/KO/JA localization.
