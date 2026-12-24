@@ -1,0 +1,8 @@
+{
+  "id": "prompt-suggestions",
+  "name": "Prompt Suggestions",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.21.3"
+  }
+}
