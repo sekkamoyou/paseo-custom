@@ -69,6 +69,15 @@ import {
 } from "../shared/categories";
 import { detectNewProjectRefs } from "../shared/project-inbox";
 import {
+  SIDEBAR_SORT_MODES,
+  WORKSPACE_ATTENTION_PRIORITY,
+  type ProjectSortMeta,
+  type SidebarSortMode,
+  compareAgentsByMode,
+  compareWorkspacesByMode,
+  sortProjectsByMode,
+} from "../shared/sorting";
+import {
   projectCreateRpc,
   projectDeleteRpc,
   projectIconClearRpc,
@@ -559,13 +568,13 @@ function useProjectDragController(
   );
 }
 
-const INDICATOR_PRIORITY: Record<string, number> = {
-  needs_input: 0,
-  failed: 1,
-  running: 2,
-  attention: 3,
-  waiting: 4,
-  done: 5,
+const SORT_MODE_ICONS: Record<SidebarSortMode, string> = {
+  custom: "ListOrdered",
+  attention: "BellRing",
+  recent: "ClockArrowDown",
+  oldest: "ClockArrowUp",
+  name_asc: "ArrowDownAZ",
+  name_desc: "ArrowDownZA",
 };
 
 const AGENT_STATUS_PRIORITY: Record<string, number> = {
@@ -575,23 +584,6 @@ const AGENT_STATUS_PRIORITY: Record<string, number> = {
   idle: 3,
   closed: 4,
 };
-
-function compareWorkspaces(a: PluginWorkspaceSnapshot, b: PluginWorkspaceSnapshot): number {
-  if (Boolean(a.pinnedAt) !== Boolean(b.pinnedAt)) {
-    return a.pinnedAt ? -1 : 1;
-  }
-  const priorityDiff =
-    (INDICATOR_PRIORITY[a.indicator] ?? 5) - (INDICATOR_PRIORITY[b.indicator] ?? 5);
-  if (priorityDiff !== 0) {
-    return priorityDiff;
-  }
-  const aTime = a.lastPromptAt ?? a.createdAt ?? "";
-  const bTime = b.lastPromptAt ?? b.createdAt ?? "";
-  if (aTime !== bTime) {
-    return bTime.localeCompare(aTime);
-  }
-  return (a.title ?? a.name).localeCompare(b.title ?? b.name);
-}
 
 function compareAgents(a: PluginAgentSnapshot, b: PluginAgentSnapshot): number {
   if (a.requiresAttention !== b.requiresAttention) {
@@ -773,6 +765,23 @@ function getHostStatusColor(status: PluginHostSummary["status"], theme: PluginTh
 }
 
 type TranslateFn = ReturnType<typeof useTranslation<typeof messages.resources.en>>["t"];
+
+function getSortModeLabel(mode: SidebarSortMode, t: TranslateFn): string {
+  switch (mode) {
+    case "custom":
+      return t("sidebar.sort.custom");
+    case "attention":
+      return t("sidebar.sort.attention");
+    case "recent":
+      return t("sidebar.sort.recent");
+    case "oldest":
+      return t("sidebar.sort.oldest");
+    case "name_asc":
+      return t("sidebar.sort.nameAsc");
+    case "name_desc":
+      return t("sidebar.sort.nameDesc");
+  }
+}
 
 function getHostStatusText(
   status: PluginHostSummary["status"],
@@ -1147,6 +1156,7 @@ interface WorkspaceRowItemProps {
   isActive: boolean;
   hostLabel?: string | null;
   drag: WorkspaceDragController;
+  dragEnabled?: boolean;
   onPress(ref: WorkspaceRef): void;
   onEdit(workspace: PluginWorkspaceSnapshot): void;
   onOpenInSplit?: OpenWorkspaceInSplit;
@@ -1162,6 +1172,7 @@ function WorkspaceRowItem({
   isActive,
   hostLabel,
   drag,
+  dragEnabled = true,
   onPress,
   onEdit,
   onOpenInSplit,
@@ -1191,9 +1202,11 @@ function WorkspaceRowItem({
   const hasMultipleAgents = agentRefs.length > 1;
 
   const isDraggingSelf =
+    dragEnabled &&
     drag.dragState?.projectKey === projectKey &&
     drag.dragState.draggingKey === workspace.ref.key;
   const isDropTarget =
+    dragEnabled &&
     drag.dragState?.projectKey === projectKey &&
     drag.dragState.targetKey === workspace.ref.key &&
     drag.dragState.draggingKey !== workspace.ref.key;
@@ -1202,6 +1215,7 @@ function WorkspaceRowItem({
 
   const handleDragPointerOver = (event: PointerEvent) => {
     if (
+      dragEnabled &&
       drag.dragState &&
       drag.dragState.projectKey === projectKey &&
       drag.dragState.draggingKey !== workspace.ref.key
@@ -1221,6 +1235,9 @@ function WorkspaceRowItem({
         rowHeightRef.current = event.nativeEvent.layout.height;
       }}
       onPointerDown={(event) => {
+        if (!dragEnabled) {
+          return;
+        }
         drag.startPointerDown(
           projectKey,
           workspace.ref.key,
@@ -1596,6 +1613,7 @@ interface ProjectGroupItemProps {
   remoteHostLabel: string | null;
   accentColor: string;
   showTopDivider: boolean;
+  sortMode: SidebarSortMode;
   drag: WorkspaceDragController;
   projectDrag: ProjectDragController;
   onToggleCollapse(projectKey: string): void;
@@ -1621,6 +1639,7 @@ function ProjectGroupItem({
   remoteHostLabel,
   accentColor,
   showTopDivider,
+  sortMode,
   drag,
   projectDrag,
   onToggleCollapse,
@@ -1636,8 +1655,11 @@ function ProjectGroupItem({
   const blockHeightRef = useRef(44);
 
   const orderedWorkspaceRefs = useMemo(
-    () => applySavedWorkspaceOrder(workspaceRefs, savedWorkspaceOrder),
-    [workspaceRefs, savedWorkspaceOrder],
+    () =>
+      sortMode === "custom"
+        ? applySavedWorkspaceOrder(workspaceRefs, savedWorkspaceOrder)
+        : workspaceRefs,
+    [workspaceRefs, savedWorkspaceOrder, sortMode],
   );
   const orderedWorkspaceKeys = useMemo(
     () => orderedWorkspaceRefs.map((ws) => ws.key),
@@ -1673,6 +1695,7 @@ function ProjectGroupItem({
 
   const handleProjectDragOver = (event: PointerEvent) => {
     if (
+      sortMode === "custom" &&
       projectDrag.dragState &&
       projectDrag.dragState.draggingKey !== project.ref.key
     ) {
@@ -1724,6 +1747,9 @@ function ProjectGroupItem({
       <View
         {...contextMenuProps(() => onManageProject(project))}
         onPointerDown={(event) => {
+          if (sortMode !== "custom") {
+            return;
+          }
           projectDrag.startPointerDown(
             sectionId,
             project.ref.key,
@@ -1869,6 +1895,7 @@ function ProjectGroupItem({
                 compact={compact}
                 isActive={activeWorkspaceKey === wsRef.key}
                 drag={drag}
+                dragEnabled={sortMode === "custom"}
                 onPress={onOpenWorkspace}
                 onEdit={onEditWorkspace}
                 onOpenInSplit={onOpenWorkspaceInSplit}
@@ -1918,6 +1945,7 @@ interface FallbackProjectGroupItemProps {
   primaryHostId: string | null;
   accentColor: string;
   showTopDivider: boolean;
+  sortMode: SidebarSortMode;
   drag: WorkspaceDragController;
   projectDrag: ProjectDragController;
   onToggleCollapse(projectKey: string): void;
@@ -1944,6 +1972,7 @@ function FallbackProjectGroupItem({
   primaryHostId,
   accentColor,
   showTopDivider,
+  sortMode,
   drag,
   projectDrag,
   onToggleCollapse,
@@ -1959,8 +1988,11 @@ function FallbackProjectGroupItem({
   const blockHeightRef = useRef(44);
 
   const orderedWorkspaceRefs = useMemo(
-    () => applySavedWorkspaceOrder(workspaceRefs, savedWorkspaceOrder),
-    [workspaceRefs, savedWorkspaceOrder],
+    () =>
+      sortMode === "custom"
+        ? applySavedWorkspaceOrder(workspaceRefs, savedWorkspaceOrder)
+        : workspaceRefs,
+    [workspaceRefs, savedWorkspaceOrder, sortMode],
   );
   const orderedWorkspaceKeys = useMemo(
     () => orderedWorkspaceRefs.map((ws) => ws.key),
@@ -2001,6 +2033,7 @@ function FallbackProjectGroupItem({
 
   const handleProjectDragOver = (event: PointerEvent) => {
     if (
+      sortMode === "custom" &&
       projectDrag.dragState &&
       projectDrag.dragState.draggingKey !== projectKey
     ) {
@@ -2052,6 +2085,9 @@ function FallbackProjectGroupItem({
       <View
         {...contextMenuProps(() => onManageSyntheticProject(syntheticProject))}
         onPointerDown={(event) => {
+          if (sortMode !== "custom") {
+            return;
+          }
           projectDrag.startPointerDown(
             sectionId,
             projectKey,
@@ -2189,6 +2225,7 @@ function FallbackProjectGroupItem({
               compact={compact}
               isActive={activeWorkspaceKey === wsRef.key}
               drag={drag}
+              dragEnabled={sortMode === "custom"}
               onPress={onOpenWorkspace}
               onEdit={onEditWorkspace}
               onOpenInSplit={onOpenWorkspaceInSplit}
@@ -2612,12 +2649,19 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
       collapsedProjects,
       toggleSection,
       toggleProject,
+      sortMode,
+      setSortMode,
     } = useSidebarCollapseState();
 
     const [selectedHostId, setSelectedHostId] = useState<string | null>(null);
     const [searchOpen, setSearchOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState("");
     const [searchInputKey, setSearchInputKey] = useState(0);
+    const [sortOpen, setSortOpen] = useState(false);
+    const [hoveredSortMode, setHoveredSortMode] = useState<SidebarSortMode | null>(
+      null,
+    );
+    const [hoveredSortTrigger, setHoveredSortTrigger] = useState(false);
     const [activeStatusFilter, setActiveStatusFilter] =
       useState<ActiveStatusFilter>("all");
 
@@ -2649,6 +2693,12 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
     const [optimisticProjectOrder, setOptimisticProjectOrder] = useState<
       Record<string, string[]>
     >({});
+
+    useEffect(() => {
+      if (!sortOpen) {
+        setHoveredSortMode(null);
+      }
+    }, [sortOpen]);
 
     const baselineInitializedRef = useRef(false);
     const seenProjectKeysRef = useRef<Set<string>>(new Set());
@@ -2847,6 +2897,127 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
       [hostLabelById, hosts.length, normalizedQuery, onlineHostIds],
     );
 
+    const compareWorkspaceForMode = useCallback(
+      (a: PluginWorkspaceSnapshot, b: PluginWorkspaceSnapshot) =>
+        compareWorkspacesByMode(
+          a,
+          b,
+          sortMode,
+          onlineHostIds,
+          hosts.length,
+        ),
+      [sortMode, onlineHostIds, hosts.length],
+    );
+
+    const projectNameMetaGroups = useProjects({
+      hosts: activeHostFilter,
+      groupBy: (project) =>
+        JSON.stringify([project.ref.key, project.displayName]),
+    });
+
+    const workspaceSortMetaGroups = useWorkspaces({
+      hosts: activeHostFilter,
+      where: (workspace) => !workspace.background,
+      groupBy: (workspace) =>
+        JSON.stringify([
+          workspace.project.key,
+          workspace.projectDisplayName,
+          workspace.hostId,
+          workspace.indicator,
+          workspace.lastPromptAt ?? workspace.createdAt ?? "",
+        ]),
+    });
+
+    const projectSortMetaByKey = useMemo<Map<string, ProjectSortMeta>>(() => {
+      const meta = new Map<string, ProjectSortMeta>();
+
+      for (const group of projectNameMetaGroups) {
+        try {
+          const parsed: unknown = JSON.parse(group.key);
+          if (!Array.isArray(parsed) || parsed.length < 2) {
+            continue;
+          }
+          const [projectKey, displayName] = parsed;
+          if (
+            typeof projectKey !== "string" ||
+            typeof displayName !== "string"
+          ) {
+            continue;
+          }
+          const existing = meta.get(projectKey);
+          meta.set(projectKey, {
+            displayName,
+            latestActivityAt: existing?.latestActivityAt ?? null,
+            attentionPriority: existing?.attentionPriority ?? 5,
+          });
+        } catch {
+          // Ignore malformed group keys.
+        }
+      }
+
+      for (const group of workspaceSortMetaGroups) {
+        try {
+          const parsed: unknown = JSON.parse(group.key);
+          if (!Array.isArray(parsed) || parsed.length < 5) {
+            continue;
+          }
+          const [
+            projectKey,
+            projectDisplayName,
+            hostId,
+            indicator,
+            timestamp,
+          ] = parsed;
+          if (
+            typeof projectKey !== "string" ||
+            typeof projectDisplayName !== "string" ||
+            typeof hostId !== "string" ||
+            typeof indicator !== "string"
+          ) {
+            continue;
+          }
+          const existing = meta.get(projectKey);
+          const timestampValue =
+            typeof timestamp === "string" && timestamp.length > 0
+              ? timestamp
+              : null;
+          const latestActivityAt =
+            existing?.latestActivityAt && timestampValue
+              ? timestampValue > existing.latestActivityAt
+                ? timestampValue
+                : existing.latestActivityAt
+              : existing?.latestActivityAt ?? timestampValue;
+          const workspacePriority = isHostOnline(
+            hostId,
+            onlineHostIds,
+            hosts.length,
+          )
+            ? WORKSPACE_ATTENTION_PRIORITY[indicator] ?? 6
+            : 5;
+          const attentionPriority = Math.min(
+            existing?.attentionPriority ?? 5,
+            workspacePriority,
+          );
+          meta.set(projectKey, {
+            displayName:
+              existing?.displayName ??
+              (projectDisplayName || projectKey),
+            latestActivityAt,
+            attentionPriority,
+          });
+        } catch {
+          // Ignore malformed group keys.
+        }
+      }
+
+      return meta;
+    }, [
+      projectNameMetaGroups,
+      workspaceSortMetaGroups,
+      onlineHostIds,
+      hosts.length,
+    ]);
+
     // Count non-background workspaces per host (unfiltered by host selection) for host pills.
     const workspaceGroupsByHost = useWorkspaces({
       where: (workspace) => !workspace.background,
@@ -2900,7 +3071,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
         return hay.includes(normalizedQuery);
       },
       groupBy: (workspace) => workspace.project.key,
-      orderBy: compareWorkspaces,
+      orderBy: compareWorkspaceForMode,
     });
 
     const workspacesByProjectKey = useMemo(() => {
@@ -2922,17 +3093,12 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
     }, [workspaceGroupsByProject]);
 
     // Any agent whose workspace isn't in the visible workspace list (e.g. standalone remote sessions).
-    const orphanAgents = useMemo(() => {
-      const list: AgentRef[] = [];
-      for (const group of agentGroupsByWorkspace) {
-        if (!visibleWorkspaceKeySet.has(group.key)) {
-          for (const agentRef of group.items) {
-            list.push(agentRef);
-          }
-        }
-      }
-      return list;
-    }, [agentGroupsByWorkspace, visibleWorkspaceKeySet]);
+    const orphanAgents = useAgents({
+      hosts: activeHostFilter,
+      where: (agent) =>
+        !agent.background && !visibleWorkspaceKeySet.has(agent.workspace.key),
+      orderBy: (a, b) => compareAgentsByMode(a, b, sortMode),
+    });
 
     const activeWorkspaceRefs = useWorkspaces({
       hosts: activeHostFilter,
@@ -3154,7 +3320,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
         );
         return resolved.sectionId ?? UNASSIGNED_SECTION_ID;
       },
-      orderBy: compareWorkspaces,
+      orderBy: compareWorkspaceForMode,
     });
 
     const fallbackProjectKeysBySectionId = useMemo(() => {
@@ -3185,11 +3351,17 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
         const rawProjects = projectsBySectionId.get(sectionId) ?? [];
         const rawFallbacks = fallbackProjectKeysBySectionId.get(sectionId) ?? [];
         const savedOrder = getSavedProjectOrder(sectionId);
-        const orderedProjects = applySavedOrder(rawProjects, savedOrder, "end");
-        const orderedFallbacks = applySavedOrder(
-          rawFallbacks.map((key) => ({ key })),
+        const orderedProjects = sortProjectsByMode(
+          rawProjects,
+          sortMode,
           savedOrder,
-          "end",
+          projectSortMetaByKey,
+        );
+        const orderedFallbacks = sortProjectsByMode(
+          rawFallbacks.map((key) => ({ key })),
+          sortMode,
+          savedOrder,
+          projectSortMetaByKey,
         ).map((item) => item.key);
         const allKeys = [
           ...orderedProjects.map((p) => p.key),
@@ -3197,7 +3369,13 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
         ];
         return { orderedProjects, orderedFallbacks, allKeys };
       },
-      [projectsBySectionId, fallbackProjectKeysBySectionId, getSavedProjectOrder],
+      [
+        projectsBySectionId,
+        fallbackProjectKeysBySectionId,
+        getSavedProjectOrder,
+        sortMode,
+        projectSortMetaByKey,
+      ],
     );
 
     const handleCommitProjectMove = useCallback(
@@ -3455,6 +3633,13 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
       : activeSummary.hasFailed
         ? "AlertCircle"
         : "Activity";
+    const activeSortLabel = getSortModeLabel(sortMode, t);
+    const sortTriggerLabel =
+      sortMode === "custom"
+        ? t("sidebar.sortLabel")
+        : `${t("sidebar.sortLabel")}: ${activeSortLabel}`;
+    const sortTriggerIcon =
+      sortMode === "custom" ? "ArrowUpDown" : SORT_MODE_ICONS[sortMode];
 
     const inactiveHostsToShow = useMemo(() => {
       if (hosts.length <= 1) {
@@ -3720,6 +3905,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                           }
                           accentColor={theme.colors.border}
                           showTopDivider={projIdx > 0}
+                          sortMode={sortMode}
                           drag={workspaceDrag}
                           projectDrag={projectDrag}
                           onToggleCollapse={toggleProject}
@@ -3752,6 +3938,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                           primaryHostId={showRemoteBadges ? primaryHostId : null}
                           accentColor={theme.colors.border}
                           showTopDivider={sectionProjects.length + fbIdx > 0}
+                          sortMode={sortMode}
                           drag={workspaceDrag}
                           projectDrag={projectDrag}
                           onToggleCollapse={toggleProject}
@@ -3842,6 +4029,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                       }
                       accentColor={theme.colors.border}
                       showTopDivider={projIdx > 0}
+                      sortMode={sortMode}
                       drag={workspaceDrag}
                       projectDrag={projectDrag}
                       onToggleCollapse={toggleProject}
@@ -3874,6 +4062,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                       primaryHostId={showRemoteBadges ? primaryHostId : null}
                       accentColor={theme.colors.border}
                       showTopDivider={unassignedProjects.length + fbIdx > 0}
+                      sortMode={sortMode}
                       drag={workspaceDrag}
                       projectDrag={projectDrag}
                       onToggleCollapse={toggleProject}
@@ -3993,6 +4182,75 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
           />
         ) : null}
 
+        {sortOpen ? (
+          <View style={[styles.sortContainer, { borderTopColor: theme.colors.border }]}>
+            <View style={styles.sortHeaderRow}>
+              <SidebarText
+                style={[
+                  styles.sortHeaderPrefix,
+                  { color: theme.colors.foregroundMuted },
+                ]}
+              >
+                {t("sidebar.sortLabel")}
+              </SidebarText>
+              <SidebarText
+                numberOfLines={1}
+                style={[
+                  styles.sortHeaderMode,
+                  { color: theme.colors.accent },
+                ]}
+              >
+                {getSortModeLabel(hoveredSortMode ?? sortMode, t)}
+              </SidebarText>
+            </View>
+            <View style={styles.sortBar}>
+              {SIDEBAR_SORT_MODES.map((mode) => {
+                const selected = sortMode === mode;
+                const hovered = hoveredSortMode === mode;
+                const label = getSortModeLabel(mode, t);
+                return (
+                  <Pressable
+                    key={mode}
+                    accessibilityRole="button"
+                    accessibilityLabel={label}
+                    accessibilityState={{ selected }}
+                    onHoverIn={() => setHoveredSortMode(mode)}
+                    onHoverOut={() =>
+                      setHoveredSortMode((prev) => (prev === mode ? null : prev))
+                    }
+                    onPress={() => setSortMode(mode)}
+                    style={({ pressed }) => [
+                      styles.sortOption,
+                      {
+                        backgroundColor: selected
+                          ? theme.colors.surface2
+                          : hovered || pressed
+                            ? theme.colors.surface1
+                            : "transparent",
+                        borderColor: selected
+                          ? theme.colors.accent
+                          : theme.colors.border,
+                      },
+                    ]}
+                  >
+                    <Icon
+                      name={SORT_MODE_ICONS[mode]}
+                      size={15}
+                      color={
+                        selected
+                          ? theme.colors.accent
+                          : hovered
+                            ? theme.colors.foreground
+                            : theme.colors.foregroundMuted
+                      }
+                    />
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
+
         {searchOpen ? (
           <View style={[styles.searchContainer, { borderTopColor: theme.colors.border }]}>
             <TextInput
@@ -4061,6 +4319,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                   setSearchOpen(false);
                   setSearchQuery("");
                 } else {
+                  setSortOpen(false);
                   setSearchInputKey((key) => key + 1);
                   setSearchOpen(true);
                 }
@@ -4081,6 +4340,62 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                 }
               />
             </Pressable>
+            <View style={styles.sortTriggerWrap}>
+              {!sortOpen && hoveredSortTrigger ? (
+                <View
+                  pointerEvents="none"
+                  style={[
+                    styles.sortTriggerTooltip,
+                    {
+                      backgroundColor: theme.colors.surface2,
+                      borderColor: theme.colors.border,
+                    },
+                  ]}
+                >
+                  <SidebarText
+                    numberOfLines={1}
+                    style={[
+                      styles.sortTriggerTooltipText,
+                      { color: theme.colors.foreground },
+                    ]}
+                  >
+                    {sortTriggerLabel}
+                  </SidebarText>
+                </View>
+              ) : null}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={sortTriggerLabel}
+                onHoverIn={() => setHoveredSortTrigger(true)}
+                onHoverOut={() => setHoveredSortTrigger(false)}
+                onPress={() => {
+                  if (sortOpen) {
+                    setSortOpen(false);
+                  } else {
+                    setSearchOpen(false);
+                    setSearchQuery("");
+                    setSortOpen(true);
+                  }
+                }}
+                style={({ pressed }) => [
+                  styles.toolbarIconBtn,
+                  {
+                    backgroundColor:
+                      sortOpen || pressed ? theme.colors.surface1 : "transparent",
+                  },
+                ]}
+              >
+                <Icon
+                  name={sortTriggerIcon}
+                  size={14}
+                  color={
+                    sortOpen || sortMode !== "custom"
+                      ? theme.colors.accent
+                      : theme.colors.foregroundMuted
+                  }
+                />
+              </Pressable>
+            </View>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t("sidebar.openSettingsLabel")}
@@ -4553,6 +4868,69 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 6,
     borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  sortContainer: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  sortHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 6,
+    paddingHorizontal: 2,
+    marginHorizontal: 6,
+    marginTop: 6,
+    marginBottom: 4,
+  },
+  sortHeaderPrefix: {
+    fontSize: 11,
+    fontWeight: "500",
+  },
+  sortHeaderMode: {
+    fontSize: 11,
+    fontWeight: "600",
+    flexShrink: 1,
+    textAlign: "right",
+  },
+  sortBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+  },
+  sortOption: {
+    flex: 1,
+    height: 28,
+    borderRadius: 6,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  sortTriggerWrap: {
+    position: "relative",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  sortTriggerTooltip: {
+    position: "absolute",
+    bottom: 30,
+    right: 0,
+    maxWidth: 200,
+    borderWidth: 1,
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    zIndex: 20,
+    elevation: 4,
+    shadowColor: "#000",
+    shadowOpacity: 0.18,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  sortTriggerTooltipText: {
+    fontSize: 11,
+    fontWeight: "500",
   },
   searchInput: {
     borderWidth: 1,

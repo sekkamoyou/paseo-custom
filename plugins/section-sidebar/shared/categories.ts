@@ -1,5 +1,6 @@
 import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
+import { SidebarSortModeSchema } from "./sorting";
 
 export const EXPLICIT_UNASSIGNED = "__unassigned__";
 export const UNASSIGNED_SECTION_ID = "__other__";
@@ -140,6 +141,7 @@ export const categorySettings = defineSettings({
 export const SidebarUiSettingsSchema = z.object({
   collapsedSectionIds: z.array(z.string()).default([]),
   collapsedProjectKeys: z.array(z.string()).default([]),
+  sortMode: SidebarSortModeSchema.default("custom"),
 });
 
 export type SidebarUiSettingsValues = z.infer<typeof SidebarUiSettingsSchema>;
