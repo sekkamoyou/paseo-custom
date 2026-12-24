@@ -5,6 +5,10 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 
 ## `section-sidebar`
 
+### `0.6.0` (2026-12-24)
+- **Sidebar sorting modes (preserving custom order)**: Added 6 device-persisted sorting modes—Default custom order (`ListOrdered`), Needs attention (`BellRing`, demoting offline-host stale indicators), Newest (`ClockArrowDown`), Oldest (`ClockArrowUp`), Name A–Z (`ArrowDownAZ`), and Name Z–A (`ArrowDownZA`) with natural numeric collation—applied to projects within each section, workspaces within each project, and standalone orphan agents without ever overwriting saved custom drag-and-drop order (drag reordering is automatically paused outside Default mode).
+- **Compact icon sort bar & live mode labels**: Added a bottom-toolbar Sort trigger button (reflecting the active sort mode's icon with a hover tooltip) that opens a single-row 6-icon sort strip with an instant hover/active mode header label for desktop and mobile clarity.
+
 ### `0.5.0` (2026-12-21)
 - **OS folder picker & inline directory browser**: Added a **Browse** button inside the Add Project modal that opens the native OS folder dialog on desktop local hosts (macOS Finder `choose folder`, Windows PowerShell `FolderBrowserDialog`, Linux `zenity`/`kdialog`) and falls back automatically to an inline directory browser (parent/home navigation, folder filter, hidden-folder toggle, and `.git` badges) on mobile, remote hosts, or unsupported environments.
 - **Bottom toolbar layout**: Moved **Add project** right beside **Add section** on the left side of the bottom sidebar toolbar.
