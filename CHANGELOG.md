@@ -5,6 +5,9 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 
 ## `section-sidebar`
 
+### `0.6.1` (2026-12-25)
+- **Plugin icon**: Added a 512×512 PNG manifest icon (`assets/icon.png`) styled as a cohesive sky-blue squircle depicting the collapsible section and project hierarchy.
+
 ### `0.6.0` (2026-12-24)
 - **Sidebar sorting modes (preserving custom order)**: Added 6 device-persisted sorting modes—Default custom order (`ListOrdered`), Needs attention (`BellRing`, demoting offline-host stale indicators), Newest (`ClockArrowDown`), Oldest (`ClockArrowUp`), Name A–Z (`ArrowDownAZ`), and Name Z–A (`ArrowDownZA`) with natural numeric collation—applied to projects within each section, workspaces within each project, and standalone orphan agents without ever overwriting saved custom drag-and-drop order (drag reordering is automatically paused outside Default mode).
 - **Compact icon sort bar & live mode labels**: Added a bottom-toolbar Sort trigger button (reflecting the active sort mode's icon with a hover tooltip) that opens a single-row 6-icon sort strip with an instant hover/active mode header label for desktop and mobile clarity.
@@ -42,6 +45,9 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 
 ## `split-view`
 
+### `0.1.2` (2026-12-25)
+- **Plugin icon**: Added a 512×512 PNG manifest icon (`assets/icon.png`) styled as a cohesive violet squircle featuring the split two-pane `Columns2` glyph.
+
 ### `0.1.1` (2026-12-20)
 - **Compact sidebar header sizing**: Replaced Paseo's default oversized `<SidebarRow>` with a compact custom header button aligned to `section-sidebar`'s typography, icon size, and spacing.
 - **Auto-hide with custom sidebar**: Subscribes to the zero-cross-import runtime Symbol presence bridge and hides the top Split View header item automatically whenever `SectionedSidebarView` is active (reappearing automatically if the user switches back to Paseo's stock sidebar).
@@ -51,17 +57,27 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 
 ## `generative-ui`
 
+### `0.1.1` (2026-12-25)
+- **Plugin icon**: Added a 512×512 PNG manifest icon (`assets/icon.png`) styled as a cohesive mint squircle featuring the `Sparkles` glyph.
+
 ### `0.1.0` (2026-12-15)
 - Initial release enabling any Paseo LLM provider to render visual Generative UI widgets (inline SVG diagrams, charts, gauges, calculators, sliders, simulators, and live previews) directly inside chat replies using `generative-ui` code blocks and Paseo's sandboxed `HtmlFrame`.
 - Off by default with zero prompt or tool injection when disabled; configurable per chat via the composer toggle or the native `Generative UI` pill above the input box (colored icon when on, muted monochrome when off) with automatic idle-session reload, plus global defaults in plugin settings and EN/KO/JA localization.
 
 ## `usage-sidebar`
 
+### `0.2.0` (2026-12-25)
+- **Collapsed single-row provider summary**: Collapsing the sidebar footer widget now hides the gauge icon and title and displays compact inline per-provider percentages (grouped by account as `[icon] 42%·18%` with full Used/Remaining and tone coloring) on a single row to save vertical space on compact screens.
+- **Plugin icon**: Added a 512×512 PNG manifest icon (`assets/icon.png`) styled as a cohesive amber squircle featuring the `Gauge` glyph.
+
 ### `0.1.0` (2026-12-21)
 - Initial release adding resident multi-provider usage mini-meters to the Paseo sidebar footer with provider SVG icons, progress bars, optional pace markers, inline reset countdowns beside item names, and localized period labels (`5h`/`5시간`/`5時間`, `Weekly`/`주간`/`週間`, `Monthly`/`월간`/`月間`, including `Rolling` windows).
 - Clicking the header or any mini-meter opens a native Paseo `<Modal>` overview (with optional full-screen dashboard expansion and Command Center shortcut) supporting Used % / Remaining % switching, manual `--refresh`, pinning and reordering windows, inline renaming of pinned items (Android Hangul IME safe), hiding/unhiding accounts, and EN/KO/JA localization.
 
 ## `prompt-suggestions`
+
+### `0.1.1` (2026-12-25)
+- **Plugin icon**: Added a 512×512 PNG manifest icon (`assets/icon.png`) styled as a cohesive coral squircle featuring a Tab-accept pill glyph.
 
 ### `0.1.0` (2026-12-24)
 - **Composer next-prompt predictions**: Automatically predicts the user's likely follow-up prompt whenever an interactive agent finishes a turn (`agent.turn.after`) and displays a clickable suggestion pill directly above the composer input box (`addComposerPillItem`) with zero extra API keys (uses Paseo's hidden `background: true, autoArchive: true` helper agent with automatic fastest-model selection or a user-chosen `provider/model`).
