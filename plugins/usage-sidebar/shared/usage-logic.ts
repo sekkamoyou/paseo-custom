@@ -23,6 +23,28 @@ export interface SidebarMeter {
   readonly window: UsageWindow;
 }
 
+export interface CollapsedProviderSummaryGroup {
+  readonly entry: UsageEntry;
+  readonly meters: readonly SidebarMeter[];
+}
+
+export function groupSidebarMetersByEntry(
+  meters: readonly SidebarMeter[],
+): CollapsedProviderSummaryGroup[] {
+  const groups: Array<{ entry: UsageEntry; meters: SidebarMeter[] }> = [];
+  const indexByEntryId = new Map<string, number>();
+  for (const meter of meters) {
+    const existingIndex = indexByEntryId.get(meter.entry.id);
+    if (existingIndex === undefined) {
+      indexByEntryId.set(meter.entry.id, groups.length);
+      groups.push({ entry: meter.entry, meters: [meter] });
+    } else {
+      groups[existingIndex]?.meters.push(meter);
+    }
+  }
+  return groups;
+}
+
 export interface WindowPeriodLabels {
   readonly fiveHour: string;
   readonly weekly: string;

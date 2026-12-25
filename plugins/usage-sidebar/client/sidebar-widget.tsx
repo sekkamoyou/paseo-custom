@@ -10,6 +10,7 @@ import {
   countEntriesBySource,
   formatLocalizedWindowShortLabel,
   formatResetCountdown,
+  groupSidebarMetersByEntry,
   resolveEffectiveTone,
   resolvePinnedMeterLabel,
   selectSidebarMeters,
@@ -54,6 +55,10 @@ export function UsageSidebarFooterItem({
 
   const isActive = currentScreen?.screenId === "usage-dashboard";
   const openUsageModal = () => setModalOpen(true);
+  const isCollapsedSummary = settings.compactCollapsed && meters.length > 0;
+  const collapsedGroups = isCollapsedSummary
+    ? groupSidebarMetersByEntry(meters)
+    : [];
   const windowPeriodLabels = {
     fiveHour: t("window.fiveHour"),
     weekly: t("window.weekly"),
@@ -258,19 +263,87 @@ export function UsageSidebarFooterItem({
             },
           ]}
         >
-          <Icon
-            name="Gauge"
-            size={14}
-            color={
-              isActive ? theme.colors.foreground : theme.colors.foregroundMuted
-            }
-          />
-          <Text
-            selectable={false}
-            style={[styles.headerTitle, { color: theme.colors.foreground }]}
-          >
-            {t("sidebar.title")}
-          </Text>
+          {isCollapsedSummary ? (
+            <View style={styles.collapsedSummary}>
+              {collapsedGroups.map((group) => (
+                <View key={group.entry.id} style={styles.collapsedGroup}>
+                  {group.entry.iconSvg ? (
+                    <Icon
+                      icon={{ svg: group.entry.iconSvg }}
+                      size={12}
+                      color={theme.colors.foregroundMuted}
+                    />
+                  ) : (
+                    <Icon
+                      name="Cpu"
+                      size={12}
+                      color={theme.colors.foregroundMuted}
+                    />
+                  )}
+                  <Text
+                    selectable={false}
+                    numberOfLines={1}
+                    style={[
+                      styles.collapsedSummaryText,
+                      { color: theme.colors.foregroundMuted },
+                    ]}
+                  >
+                    {group.meters.map((meter, index) => {
+                      const usageWindow = meter.window;
+                      const pct = computeDisplayPct(
+                        usageWindow,
+                        settings.displayMode,
+                      );
+                      const usedPct = computeDisplayPct(usageWindow, "used");
+                      const paceUsedPct = computePaceMarkerPct(
+                        usageWindow,
+                        "used",
+                        nowMs,
+                      );
+                      const tone = resolveEffectiveTone(
+                        usageWindow,
+                        usedPct,
+                        paceUsedPct,
+                      );
+                      const color = resolveMeterColor(
+                        tone,
+                        theme,
+                        settings.displayMode,
+                      );
+                      const pctText =
+                        pct === null ? "—" : `${Math.round(pct)}%`;
+                      return (
+                        <Text key={meter.key}>
+                          {index > 0 ? "·" : ""}
+                          <Text style={[styles.collapsedPct, { color }]}>
+                            {pctText}
+                          </Text>
+                        </Text>
+                      );
+                    })}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          ) : (
+            <>
+              <Icon
+                name="Gauge"
+                size={14}
+                color={
+                  isActive
+                    ? theme.colors.foreground
+                    : theme.colors.foregroundMuted
+                }
+              />
+              <Text
+                selectable={false}
+                style={[styles.headerTitle, { color: theme.colors.foreground }]}
+              >
+                {t("sidebar.title")}
+              </Text>
+            </>
+          )}
         </Pressable>
 
         <View style={styles.headerActions}>
@@ -371,6 +444,7 @@ const styles = StyleSheet.create({
   headerButton: {
     flex: 1,
     minWidth: 0,
+    minHeight: 26,
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
@@ -380,8 +454,33 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     fontSize: 12,
+    lineHeight: 16,
     fontWeight: "500",
     flexShrink: 1,
+  },
+  collapsedSummary: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    overflow: "hidden",
+  },
+  collapsedGroup: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    flexShrink: 0,
+  },
+  collapsedSummaryText: {
+    fontSize: 11.5,
+    lineHeight: 16,
+    fontVariant: ["tabular-nums"],
+    flexShrink: 0,
+  },
+  collapsedPct: {
+    fontWeight: "700",
+    fontVariant: ["tabular-nums"],
   },
   headerActions: {
     flexDirection: "row",

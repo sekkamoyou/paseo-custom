@@ -15,6 +15,7 @@ import {
   formatLocalizedWindowShortLabel,
   formatPlanLabel,
   formatResetCountdown,
+  groupSidebarMetersByEntry,
   makeWindowKey,
   movePinnedKey,
   removePinnedLabelFromMap,
@@ -773,6 +774,98 @@ describe("selectSidebarMeters", () => {
     expect(
       selectSidebarMeters(entries, { pinnedKeys: [], hiddenEntryIds: [] }, 0),
     ).toEqual([]);
+  });
+});
+
+describe("groupSidebarMetersByEntry", () => {
+  test("returns an empty array for no meters", () => {
+    expect(groupSidebarMetersByEntry([])).toEqual([]);
+  });
+
+  test("preserves entry order and meter order for single meters", () => {
+    const entryA = makeEntry("a", "claude", [win("a", "five_hour")], {
+      sourceLabel: "Claude",
+    });
+    const entryB = makeEntry("b", "codex", [win("b", "weekly")], {
+      sourceLabel: "Codex",
+    });
+    const meters = [
+      {
+        key: makeWindowKey("b", "weekly"),
+        entry: entryB,
+        window: entryB.windows[0]!,
+      },
+      {
+        key: makeWindowKey("a", "five_hour"),
+        entry: entryA,
+        window: entryA.windows[0]!,
+      },
+    ];
+    const groups = groupSidebarMetersByEntry(meters);
+    expect(groups.map((group) => group.entry.id)).toEqual(["b", "a"]);
+    expect(groups[0]?.meters.map((meter) => meter.key)).toEqual(["b::weekly"]);
+    expect(groups[1]?.meters.map((meter) => meter.key)).toEqual(["a::five_hour"]);
+  });
+
+  test("merges non-adjacent meters for the same entry at the first-seen position", () => {
+    const entryA = makeEntry("a", "claude", [
+      win("a", "five_hour"),
+      win("a", "weekly"),
+    ]);
+    const entryB = makeEntry("b", "codex", [win("b", "weekly")]);
+    const meters = [
+      {
+        key: makeWindowKey("a", "five_hour"),
+        entry: entryA,
+        window: entryA.windows[0]!,
+      },
+      {
+        key: makeWindowKey("b", "weekly"),
+        entry: entryB,
+        window: entryB.windows[0]!,
+      },
+      {
+        key: makeWindowKey("a", "weekly"),
+        entry: entryA,
+        window: entryA.windows[1]!,
+      },
+    ];
+    const groups = groupSidebarMetersByEntry(meters);
+    expect(groups).toHaveLength(2);
+    expect(groups.map((group) => group.entry.id)).toEqual(["a", "b"]);
+    expect(groups[0]?.meters.map((meter) => meter.key)).toEqual([
+      "a::five_hour",
+      "a::weekly",
+    ]);
+  });
+
+  test("keeps separate accounts of the same provider in separate groups", () => {
+    const entryA1 = makeEntry("codex:1", "codex", [win("codex:1", "weekly")], {
+      sourceLabel: "Codex",
+      planLabel: "plus",
+    });
+    const entryA2 = makeEntry("codex:2", "codex", [win("codex:2", "weekly")], {
+      sourceLabel: "Codex",
+      planLabel: "prolite",
+    });
+    const meters = [
+      {
+        key: makeWindowKey("codex:1", "weekly"),
+        entry: entryA1,
+        window: entryA1.windows[0]!,
+      },
+      {
+        key: makeWindowKey("codex:2", "weekly"),
+        entry: entryA2,
+        window: entryA2.windows[0]!,
+      },
+    ];
+    const groups = groupSidebarMetersByEntry(meters);
+    expect(groups).toHaveLength(2);
+    expect(groups.map((group) => group.entry.id)).toEqual([
+      "codex:1",
+      "codex:2",
+    ]);
   });
 });
 
