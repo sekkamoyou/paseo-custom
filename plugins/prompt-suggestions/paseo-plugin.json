@@ -1,6 +1,7 @@
 {
   "id": "prompt-suggestions",
   "name": "Prompt Suggestions",
+  "icon": "assets/icon.png",
   "media": [],
   "requirements": {
     "paseo": ">=0.21.3"

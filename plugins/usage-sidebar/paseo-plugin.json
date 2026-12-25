@@ -1,6 +1,7 @@
 {
   "id": "usage-sidebar",
   "name": "Usage Sidebar",
+  "icon": "assets/icon.png",
   "media": [],
   "requirements": {
     "paseo": ">=0.20.2"

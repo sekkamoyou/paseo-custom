@@ -1,6 +1,7 @@
 {
   "id": "split-view",
   "name": "Split View",
+  "icon": "assets/icon.png",
   "media": [],
   "requirements": {
     "paseo": ">=0.20.2"
