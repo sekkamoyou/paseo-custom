@@ -1,6 +1,7 @@
 import type { PluginComposerPillItemProps } from "@getpaseo/plugin/client";
 import {
   useActionHandler,
+  useAgent,
   useComposers,
   useRpc,
   useSettings,
@@ -19,6 +20,7 @@ import {
   suggestionWatchSubscription,
   type SuggestionState,
 } from "../shared/contracts";
+import { isSubagentAgent } from "../shared/suggestion-logic";
 import { messages } from "./i18n";
 
 function createIdleState(agentId: string): SuggestionState {
@@ -29,14 +31,38 @@ function createIdleState(agentId: string): SuggestionState {
     updatedAt: null,
     modelUsed: null,
     error: null,
+    provider: null,
+    providerLabel: null,
   };
 }
 
-export function PromptSuggestionPill({
+export interface CreateSuggestionPillOptions {
+  onOpenSettings: () => void;
+}
+
+export function createSuggestionPill({
+  onOpenSettings,
+}: CreateSuggestionPillOptions) {
+  return function PromptSuggestionPill(props: PluginComposerPillItemProps) {
+    const agent = useAgent(props.agentId);
+    if (isSubagentAgent(agent)) {
+      return null;
+    }
+    return (
+      <PromptSuggestionPillContent
+        {...props}
+        onOpenSettings={onOpenSettings}
+      />
+    );
+  };
+}
+
+function PromptSuggestionPillContent({
   agentId,
   theme,
   layout,
-}: PluginComposerPillItemProps) {
+  onOpenSettings,
+}: PluginComposerPillItemProps & { onOpenSettings: () => void }) {
   const { t } = useTranslation(messages);
   const toast = useToast();
   const settingsState = useSettings(promptSuggestionsSettings);
@@ -151,6 +177,68 @@ export function PromptSuggestionPill({
   }
 
   const pillMaxWidth: "100%" | number = layout.compact ? "100%" : 420;
+
+  if (activeState.status === "unconfigured") {
+    const providerName =
+      activeState.providerLabel?.trim() ||
+      activeState.provider?.trim() ||
+      "provider";
+    const label = t("pill.configureProvider", { provider: providerName });
+    return (
+      <View
+        style={[
+          styles.pill,
+          {
+            maxWidth: pillMaxWidth,
+            backgroundColor: hovered
+              ? theme.colors.surface2
+              : theme.colors.surface1,
+            borderColor: hovered ? theme.colors.accent : theme.colors.border,
+          },
+        ]}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          onPress={onOpenSettings}
+          onHoverIn={() => setHovered(true)}
+          onHoverOut={() => setHovered(false)}
+          style={styles.main}
+        >
+          <Icon
+            name="SlidersHorizontal"
+            size={12}
+            color={
+              hovered ? theme.colors.accent : theme.colors.foregroundMuted
+            }
+          />
+          <Text
+            selectable={false}
+            numberOfLines={1}
+            style={[
+              styles.text,
+              {
+                color: hovered
+                  ? theme.colors.foreground
+                  : theme.colors.foregroundMuted,
+              },
+            ]}
+          >
+            {label}
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("pill.dismissLabel")}
+          hitSlop={6}
+          onPress={() => void dismissSuggestion({ agentId }).catch(() => {})}
+          style={styles.dismiss}
+        >
+          <Icon name="X" size={11} color={theme.colors.foregroundMuted} />
+        </Pressable>
+      </View>
+    );
+  }
 
   if (activeState.status === "loading") {
     return (

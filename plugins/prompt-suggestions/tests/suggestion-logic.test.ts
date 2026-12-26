@@ -3,6 +3,7 @@ import {
   DEFAULT_PROMPT_SUGGESTIONS_SETTINGS,
   ModelOptionSchema,
   PromptSuggestionsSettingsSchema,
+  ProviderModelCatalogSchema,
   SuggestionStateSchema,
   promptSuggestionsSettings,
   suggestionDismissRpc,
@@ -18,10 +19,15 @@ import {
   detectConversationLanguage,
   detectLanguageInText,
   extractRecentConversationTurns,
+  isAutoSupportedProvider,
   isFastModelCandidate,
   isProviderErrorText,
+  isSubagentAgent,
+  normalizeProviderKey,
   parseSuggestionOutput,
+  pickDefaultModelForProvider,
   pickFastestProviderModel,
+  pickLightweightThinkingOptionId,
   resolveEffectiveLanguage,
   sanitizeSuggestionError,
 } from "../shared/suggestion-logic";
@@ -49,6 +55,7 @@ describe("contracts", () => {
     expect(DEFAULT_PROMPT_SUGGESTIONS_SETTINGS).toEqual({
       enabled: true,
       modelSelection: "auto",
+      providerModels: {},
       language: "auto",
       showLoading: true,
       timeoutSec: 20,
@@ -99,14 +106,42 @@ describe("contracts", () => {
         modelUsed: null,
         error: null,
       }),
-    ).toBeDefined();
+    ).toMatchObject({
+      provider: null,
+      providerLabel: null,
+    });
+    expect(
+      SuggestionStateSchema.parse({
+        agentId: "agent-1",
+        status: "unconfigured",
+        suggestion: null,
+        updatedAt: null,
+        modelUsed: null,
+        error: null,
+        provider: "opencode",
+        providerLabel: "OpenCode Go",
+      }).status,
+    ).toBe("unconfigured");
     expect(
       ModelOptionSchema.parse({
         value: "claude/claude-haiku",
         label: "Claude · Haiku",
         provider: "claude",
         isFastCandidate: true,
-      }).isFastCandidate,
+        legacy: false,
+        description: "Fastest for quick answers",
+        thinkingOptionIds: ["off", "low"],
+      }).thinkingOptionIds,
+    ).toEqual(["off", "low"]);
+    expect(
+      ProviderModelCatalogSchema.parse({
+        provider: "claude",
+        label: "Claude",
+        hasAutoDefault: true,
+        autoModelValue: "claude/claude-haiku-5-5",
+        autoModelLabel: "Haiku 5.5",
+        models: [],
+      }).hasAutoDefault,
     ).toBe(true);
   });
 });
@@ -336,6 +371,301 @@ describe("fast model selection", () => {
   test("returns null for an empty model list", () => {
     expect(pickFastestProviderModel([])).toBeNull();
     expect(pickFastestProviderModel([], "claude")).toBeNull();
+  });
+});
+
+describe("provider model selection", () => {
+  test("normalizes provider keys and detects auto-supported families", () => {
+    expect(normalizeProviderKey("  Claude/Claude-Haiku-5-5 ")).toBe(
+      "claude",
+    );
+    expect(normalizeProviderKey("Codex-Alt/gpt-6-luna")).toBe(
+      "codex-alt",
+    );
+    expect(normalizeProviderKey("OpenCode/gpt-6")).toBe("opencode");
+    expect(normalizeProviderKey("")).toBe("");
+
+    for (const provider of [
+      "claude",
+      "claude-enterprise",
+      "codex",
+      "codex-alt",
+      "antigravity",
+      "gemini",
+      "gemini-pro",
+    ]) {
+      expect(isAutoSupportedProvider(provider)).toBe(true);
+    }
+    for (const provider of [
+      "opencode",
+      "copilot",
+      "pi",
+      "omp",
+      "mistral-vibe",
+      "muse",
+      "openai",
+      "unknown",
+      "",
+    ]) {
+      expect(isAutoSupportedProvider(provider)).toBe(false);
+    }
+  });
+
+  test("claude picks the latest non-legacy Haiku and falls back to legacy", () => {
+    const claudeModels: ModelOption[] = [
+      makeModel("claude/claude-haiku-4-5", {
+        label: "Haiku 4.5",
+        legacy: true,
+      }),
+      makeModel("claude/claude-haiku-5-5", {
+        label: "Haiku 5.5",
+        thinkingOptionIds: ["medium", "low", "off"],
+      }),
+      makeModel("claude/claude-sonnet-4-6", { label: "Sonnet 4.6" }),
+    ];
+    const picked = pickDefaultModelForProvider("claude", claudeModels);
+    expect(picked?.value).toBe("claude/claude-haiku-5-5");
+    expect(pickDefaultModelForProvider("claude-enterprise", claudeModels)?.value).toBe(
+      "claude/claude-haiku-5-5",
+    );
+    expect(pickLightweightThinkingOptionId(picked)).toBe("off");
+
+    const currentHaikuVersions = [
+      makeModel("claude/claude-haiku-4-5", { label: "Haiku 4.5" }),
+      makeModel("claude/claude-haiku-5-5", { label: "Haiku 5.5" }),
+    ];
+    expect(
+      pickDefaultModelForProvider("claude", currentHaikuVersions)?.value,
+    ).toBe("claude/claude-haiku-5-5");
+
+    const nonLegacyBeatsLegacyVersion = [
+      makeModel("claude/claude-haiku-4-5", { label: "Haiku 4.5" }),
+      makeModel("claude/claude-haiku-5-5", {
+        label: "Haiku 5.5",
+        legacy: true,
+      }),
+    ];
+    expect(
+      pickDefaultModelForProvider("claude", nonLegacyBeatsLegacyVersion)
+        ?.value,
+    ).toBe("claude/claude-haiku-4-5");
+
+    const legacyOnly = [
+      makeModel("claude/claude-haiku-4-5", {
+        label: "Haiku 4.5",
+        legacy: true,
+      }),
+      makeModel("claude/claude-haiku-5-5", {
+        label: "Haiku 5.5",
+        legacy: true,
+      }),
+    ];
+    expect(
+      pickDefaultModelForProvider("claude", legacyOnly)?.value,
+    ).toBe("claude/claude-haiku-5-5");
+  });
+
+  test("codex prefers mini, then luna/nano/spark, then sol/fast, with version ordering", () => {
+    const codexModels: ModelOption[] = [
+      makeModel("codex/gpt-6.2-sol", { label: "GPT-6.2-Sol" }),
+      makeModel("codex/gpt-5.6-luna", {
+        label: "GPT-5.6-Luna",
+        legacy: true,
+      }),
+      makeModel("codex/gpt-6-luna", { label: "GPT-6-Luna" }),
+    ];
+    expect(pickDefaultModelForProvider("codex", codexModels)?.value).toBe(
+      "codex/gpt-6-luna",
+    );
+    expect(
+      pickDefaultModelForProvider("codex-alt", codexModels)?.value,
+    ).toBe("codex/gpt-6-luna");
+
+    const miniModels: ModelOption[] = [
+      makeModel("codex/gpt-5-mini", { label: "GPT-5 mini", legacy: true }),
+      makeModel("codex/gpt-6-mini", { label: "GPT-6 mini" }),
+      makeModel("codex/gpt-6-luna", { label: "GPT-6-Luna" }),
+      makeModel("codex/gpt-6.2-sol", { label: "GPT-6.2-Sol" }),
+    ];
+    expect(pickDefaultModelForProvider("codex", miniModels)?.value).toBe(
+      "codex/gpt-6-mini",
+    );
+
+    const lunaVersions: ModelOption[] = [
+      makeModel("codex/gpt-5.6-luna", { label: "GPT-5.6-Luna" }),
+      makeModel("codex/gpt-6-luna", { label: "GPT-6-Luna" }),
+    ];
+    expect(
+      pickDefaultModelForProvider("codex", lunaVersions)?.value,
+    ).toBe("codex/gpt-6-luna");
+
+    const solModels: ModelOption[] = [
+      makeModel("codex/gpt-6.3-astra", { label: "GPT-6.3-Astra" }),
+      makeModel("codex/gpt-6.2-sol", { label: "GPT-6.2-Sol" }),
+    ];
+    expect(pickDefaultModelForProvider("codex", solModels)?.value).toBe(
+      "codex/gpt-6.2-sol",
+    );
+
+    const legacyTiers: ModelOption[] = [
+      makeModel("codex/gpt-5.6-luna", {
+        label: "GPT-5.6-Luna",
+        legacy: true,
+      }),
+      makeModel("codex/gpt-5-mini", {
+        label: "GPT-5 mini",
+        legacy: true,
+      }),
+    ];
+    expect(
+      pickDefaultModelForProvider("codex", legacyTiers)?.value,
+    ).toBe("codex/gpt-5-mini");
+  });
+
+  test("antigravity prefers Gemini flash-lite, flash, helium, then hydrogen and excludes third-party/orchestrator models", () => {
+    const geminiModels: ModelOption[] = [
+      makeModel("antigravity/gemini-4-hydrogen", {
+        label: "Gemini 4 Hydrogen",
+      }),
+      makeModel("antigravity/gemini-helium", { label: "Gemini Helium" }),
+      makeModel("antigravity/gemini-4-neon", { label: "Gemini 4 Neon" }),
+      makeModel("antigravity/gemini-4-carbon", {
+        label: "Gemini 4 Carbon",
+      }),
+      makeModel("antigravity/gemini-pro-orchestrator", {
+        label: "Gemini Pro Orchestrator",
+      }),
+      makeModel("antigravity/claude-sonnet-4-6", {
+        label: "Claude Sonnet 4.6",
+      }),
+      makeModel("antigravity/claude-opus-4-6", {
+        label: "Claude Opus 4.6",
+      }),
+      makeModel("antigravity/gpt-6-sol", { label: "GPT-6 Sol" }),
+    ];
+    expect(
+      pickDefaultModelForProvider("antigravity", geminiModels)?.value,
+    ).toBe("antigravity/gemini-helium");
+    expect(
+      pickDefaultModelForProvider("gemini", geminiModels)?.value,
+    ).toBe("antigravity/gemini-helium");
+
+    const flashModels: ModelOption[] = [
+      makeModel("antigravity/gemini-2.5-flash", {
+        label: "Gemini 2.5 Flash",
+      }),
+      makeModel("antigravity/gemini-2.5-flash-lite", {
+        label: "Gemini 2.5 Flash-Lite",
+      }),
+      makeModel("antigravity/gemini-helium", { label: "Gemini Helium" }),
+    ];
+    expect(
+      pickDefaultModelForProvider("antigravity", flashModels)?.value,
+    ).toBe("antigravity/gemini-2.5-flash-lite");
+    expect(
+      pickDefaultModelForProvider("antigravity", flashModels.slice(0, 1).concat(flashModels.slice(2)))?.value,
+    ).toBe("antigravity/gemini-2.5-flash");
+
+    const hydrogenOnly: ModelOption[] = [
+      makeModel("antigravity/gemini-4-hydrogen", {
+        label: "Gemini 4 Hydrogen",
+      }),
+      makeModel("antigravity/gemini-4-neon", { label: "Gemini 4 Neon" }),
+      makeModel("antigravity/claude-sonnet-4", {
+        label: "Claude Sonnet 4",
+      }),
+      makeModel("antigravity/gemini-pro-orchestrator", {
+        label: "Gemini Pro Orchestrator",
+      }),
+    ];
+    expect(
+      pickDefaultModelForProvider("antigravity", hydrogenOnly)?.value,
+    ).toBe("antigravity/gemini-4-hydrogen");
+
+    const excludedOnly: ModelOption[] = [
+      makeModel("antigravity/claude-sonnet-4", {
+        label: "Claude Sonnet 4",
+      }),
+      makeModel("antigravity/gpt-6-sol", { label: "GPT-6 Sol" }),
+      makeModel("antigravity/gemini-pro-orchestrator", {
+        label: "Gemini Pro Orchestrator",
+      }),
+    ];
+    expect(
+      pickDefaultModelForProvider("antigravity", excludedOnly),
+    ).toBeNull();
+  });
+
+  test("opencode and unknown providers never auto-pick", () => {
+    const opencodeModels: ModelOption[] = [
+      makeModel("opencode/gpt-6.1-codex-mini", {
+        label: "GPT-6.1-Codex-Mini",
+      }),
+      makeModel("opencode/claude-haiku-5-5", {
+        label: "Claude Haiku 5.5",
+      }),
+    ];
+    expect(
+      pickDefaultModelForProvider("opencode", opencodeModels),
+    ).toBeNull();
+    expect(
+      pickDefaultModelForProvider("copilot", opencodeModels),
+    ).toBeNull();
+    expect(pickDefaultModelForProvider("unknown", [])).toBeNull();
+    expect(
+      pickDefaultModelForProvider("opencode", []),
+    ).toBeNull();
+  });
+
+  test("pickLightweightThinkingOptionId prefers off, then low, else undefined", () => {
+    expect(
+      pickLightweightThinkingOptionId({
+        thinkingOptionIds: ["medium", "off", "low"],
+      }),
+    ).toBe("off");
+    expect(
+      pickLightweightThinkingOptionId({
+        thinkingOptionIds: ["medium", "low", "high"],
+      }),
+    ).toBe("low");
+    expect(
+      pickLightweightThinkingOptionId({
+        thinkingOptionIds: ["medium", "high"],
+      }),
+    ).toBeUndefined();
+    expect(
+      pickLightweightThinkingOptionId({ thinkingOptionIds: [] }),
+    ).toBeUndefined();
+    expect(pickLightweightThinkingOptionId(null)).toBeUndefined();
+    expect(pickLightweightThinkingOptionId(undefined)).toBeUndefined();
+  });
+});
+
+describe("subagent detection", () => {
+  test("isSubagentAgent detects background, parent ids, parent agent, and parent labels", () => {
+    expect(isSubagentAgent(null)).toBe(false);
+    expect(isSubagentAgent(undefined)).toBe(false);
+    expect(isSubagentAgent({})).toBe(false);
+    expect(
+      isSubagentAgent({
+        background: false,
+        parentAgentId: null,
+        parentAgent: null,
+        labels: {},
+      }),
+    ).toBe(false);
+    expect(isSubagentAgent({ background: true })).toBe(true);
+    expect(isSubagentAgent({ parentAgentId: "parent-1" })).toBe(true);
+    expect(isSubagentAgent({ parentAgentId: "   " })).toBe(false);
+    expect(isSubagentAgent({ parentAgent: { id: "parent-1" } })).toBe(true);
+    expect(
+      isSubagentAgent({
+        labels: { "paseo.parent-agent-id": "parent-1" },
+      }),
+    ).toBe(true);
+    expect(
+      isSubagentAgent({ labels: { "paseo.parent-agent-id": "   " } }),
+    ).toBe(false);
   });
 });
 

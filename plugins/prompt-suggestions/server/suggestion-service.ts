@@ -5,6 +5,7 @@ import type {
 import type {
   ModelOption,
   PromptSuggestionsSettingsValues,
+  ProviderModelCatalog,
   SuggestionState,
 } from "../shared/contracts";
 import { DEFAULT_PROMPT_SUGGESTIONS_SETTINGS } from "../shared/contracts";
@@ -12,10 +13,14 @@ import {
   buildSuggestionSystemPrompt,
   buildSuggestionUserPrompt,
   extractRecentConversationTurns,
+  isAutoSupportedProvider,
   isFastModelCandidate,
   isProviderErrorText,
+  isSubagentAgent,
+  normalizeProviderKey,
   parseSuggestionOutput,
-  pickFastestProviderModel,
+  pickDefaultModelForProvider,
+  pickLightweightThinkingOptionId,
   resolveEffectiveLanguage,
   sanitizeSuggestionError,
 } from "../shared/suggestion-logic";
@@ -25,15 +30,20 @@ type PaseoApi = PluginHandlerContext["paseo"];
 const MAX_TRACKED_AGENTS = 200;
 const MODEL_CACHE_TTL_MS = 60_000;
 
-interface CachedModels {
+export interface ModelCatalog {
   readonly models: ModelOption[];
+  readonly providers: ProviderModelCatalog[];
+}
+
+interface CachedCatalog {
+  readonly catalog: ModelCatalog;
   readonly expiresAt: number;
 }
 
-let cachedModels: CachedModels | null = null;
+let cachedCatalog: CachedCatalog | null = null;
 
 export function invalidateModelOptionCache(): void {
-  cachedModels = null;
+  cachedCatalog = null;
 }
 
 export function createIdleSuggestionState(agentId: string): SuggestionState {
@@ -44,18 +54,28 @@ export function createIdleSuggestionState(agentId: string): SuggestionState {
     updatedAt: null,
     modelUsed: null,
     error: null,
+    provider: null,
+    providerLabel: null,
   };
 }
 
-export async function listAvailableModels(
+function conciseModelLabel(label: string): string {
+  const separatorIndex = label.indexOf(" · ");
+  return separatorIndex > 0 ? label.slice(0, separatorIndex).trim() : label;
+}
+
+export async function listAvailableProviderCatalog(
   paseo: PaseoApi,
-): Promise<ModelOption[]> {
-  if (cachedModels && cachedModels.expiresAt > Date.now()) {
-    return cachedModels.models;
+): Promise<ModelCatalog> {
+  if (cachedCatalog && cachedCatalog.expiresAt > Date.now()) {
+    return cachedCatalog.catalog;
   }
 
   const models: ModelOption[] = [];
-  const seen = new Set<string>();
+  const providers: ProviderModelCatalog[] = [];
+  const seenModels = new Set<string>();
+  const seenProviders = new Set<string>();
+
   try {
     const snapshot = await paseo.providers.snapshot();
     const entries = Array.isArray(snapshot?.entries) ? snapshot.entries : [];
@@ -70,16 +90,25 @@ export async function listAvailableModels(
       if (typeof provider !== "string" || !provider.trim()) {
         continue;
       }
+      const providerKey = normalizeProviderKey(provider);
+      if (!providerKey || seenProviders.has(providerKey)) {
+        continue;
+      }
+      seenProviders.add(providerKey);
+
+      const providerLabel =
+        typeof entry.label === "string" && entry.label.trim()
+          ? entry.label.trim()
+          : provider;
+      const providerModels: ModelOption[] = [];
+
       try {
         const result = await paseo.providers.listModels(provider);
-        const providerModels = Array.isArray(result?.models)
+        const rawModels = Array.isArray(result?.models)
           ? result.models
           : [];
-        const providerLabel =
-          typeof entry.label === "string" && entry.label.trim()
-            ? entry.label.trim()
-            : provider;
-        for (const model of providerModels) {
+        const seenProviderModels = new Set<string>();
+        for (const model of rawModels) {
           if (!model || typeof model.id !== "string" || !model.id.trim()) {
             continue;
           }
@@ -88,54 +117,166 @@ export async function listAvailableModels(
           }
           const modelId = model.id.trim();
           const value = `${provider}/${modelId}`;
-          if (seen.has(value)) {
+          if (seenProviderModels.has(value)) {
             continue;
           }
-          seen.add(value);
-          const modelLabel =
+          seenProviderModels.add(value);
+
+          const rawLabel =
             typeof model.label === "string" && model.label.trim()
               ? model.label.trim()
               : modelId;
-          models.push({
+          const description =
+            typeof model.description === "string" &&
+            model.description.trim()
+              ? model.description.trim()
+              : undefined;
+          const thinkingOptionIds = Array.isArray(model.thinkingOptions)
+            ? model.thinkingOptions
+                .map((option) =>
+                  option && typeof option.id === "string"
+                    ? option.id.trim()
+                    : "",
+                )
+                .filter(Boolean)
+            : undefined;
+
+          const option: ModelOption = {
             value,
-            label: `${providerLabel} · ${modelLabel}`,
+            label: rawLabel,
             provider,
-            isFastCandidate: isFastModelCandidate(modelId, modelLabel),
-          });
+            isFastCandidate: isFastModelCandidate(modelId, rawLabel),
+            legacy: model.legacy === true,
+            ...(description ? { description } : {}),
+            ...(thinkingOptionIds && thinkingOptionIds.length > 0
+              ? { thinkingOptionIds }
+              : {}),
+          };
+          providerModels.push(option);
         }
       } catch {
-        // Keep the remaining providers when one fails to list models.
+        // Keep the provider listed even when its model list fails.
+      }
+
+      const orderedModels = [
+        ...providerModels.filter((model) => model.legacy !== true),
+        ...providerModels.filter((model) => model.legacy === true),
+      ];
+      const autoModel = isAutoSupportedProvider(providerKey)
+        ? pickDefaultModelForProvider(providerKey, orderedModels)
+        : null;
+
+      providers.push({
+        provider,
+        label: providerLabel,
+        hasAutoDefault: autoModel !== null,
+        autoModelValue: autoModel?.value ?? null,
+        autoModelLabel: autoModel
+          ? conciseModelLabel(autoModel.label)
+          : null,
+        models: orderedModels,
+      });
+
+      for (const model of orderedModels) {
+        if (seenModels.has(model.value)) {
+          continue;
+        }
+        seenModels.add(model.value);
+        models.push(model);
       }
     }
   } catch {
-    return [];
+    return { models: [], providers: [] };
   }
 
-  cachedModels = {
-    models,
+  const catalog: ModelCatalog = { models, providers };
+  cachedCatalog = {
+    catalog,
     expiresAt: Date.now() + MODEL_CACHE_TTL_MS,
   };
-  return models;
+  return catalog;
 }
 
-export async function resolveTargetModel(
+export async function listAvailableModels(
   paseo: PaseoApi,
-  settings: Pick<PromptSuggestionsSettingsValues, "modelSelection">,
+): Promise<ModelOption[]> {
+  const catalog = await listAvailableProviderCatalog(paseo);
+  return catalog.models;
+}
+
+export type ProviderTargetResolution =
+  | { readonly kind: "disabled" }
+  | {
+      readonly kind: "unconfigured";
+      readonly provider: string;
+      readonly providerLabel: string;
+    }
+  | {
+      readonly kind: "model";
+      readonly value: string;
+      readonly provider: string;
+      readonly providerLabel: string;
+      readonly thinkingOptionId?: string;
+    };
+
+export async function resolveProviderTargetModel(
+  paseo: PaseoApi,
+  settings: Pick<PromptSuggestionsSettingsValues, "providerModels">,
   agentProvider?: string | null,
-): Promise<string> {
-  const selected = settings.modelSelection?.trim();
-  if (selected && selected !== "auto") {
-    return selected;
+): Promise<ProviderTargetResolution> {
+  const providerKey = normalizeProviderKey(agentProvider ?? "");
+  const catalog = await listAvailableProviderCatalog(paseo);
+  const providerCatalog = catalog.providers.find(
+    (entry) => normalizeProviderKey(entry.provider) === providerKey,
+  );
+  const providerLabel =
+    providerCatalog?.label?.trim() || providerKey || "provider";
+  const configuredRaw =
+    settings.providerModels?.[providerKey]?.trim() ?? "";
+  const configuredLower = configuredRaw.toLowerCase();
+
+  if (configuredLower === "disabled") {
+    return { kind: "disabled" };
   }
-  const models = await listAvailableModels(paseo);
-  const picked = pickFastestProviderModel(models, agentProvider ?? null);
-  if (picked) {
-    return picked;
+
+  if (configuredRaw && configuredLower !== "auto") {
+    const selectedModel = catalog.models.find(
+      (model) => model.value === configuredRaw,
+    );
+    const thinkingOptionId =
+      pickLightweightThinkingOptionId(selectedModel);
+    return {
+      kind: "model",
+      value: configuredRaw,
+      provider: providerKey,
+      providerLabel,
+      ...(thinkingOptionId ? { thinkingOptionId } : {}),
+    };
   }
-  if (agentProvider && agentProvider.trim()) {
-    return agentProvider.trim();
+
+  if (isAutoSupportedProvider(providerKey)) {
+    const providerModels = providerCatalog?.models ?? catalog.models;
+    const picked = pickDefaultModelForProvider(
+      providerKey,
+      providerModels,
+    );
+    if (picked) {
+      const thinkingOptionId = pickLightweightThinkingOptionId(picked);
+      return {
+        kind: "model",
+        value: picked.value,
+        provider: providerKey,
+        providerLabel,
+        ...(thinkingOptionId ? { thinkingOptionId } : {}),
+      };
+    }
   }
-  return models[0]?.value ?? "";
+
+  return {
+    kind: "unconfigured",
+    provider: providerKey,
+    providerLabel,
+  };
 }
 
 export interface GenerateSuggestionParams {
@@ -220,6 +361,8 @@ export class SuggestionService {
     error: string,
     modelUsed: string | null = null,
     generation?: number,
+    provider: string | null = null,
+    providerLabel: string | null = null,
   ): SuggestionState {
     const state: SuggestionState = {
       agentId,
@@ -228,6 +371,8 @@ export class SuggestionService {
       updatedAt: new Date().toISOString(),
       modelUsed,
       error: sanitizeSuggestionError(error),
+      provider,
+      providerLabel,
     };
     return this.setStateAndNotify(agentId, state, generation);
   }
@@ -282,6 +427,58 @@ export class SuggestionService {
       return this.setIdle(agentId, generation);
     }
 
+    let target: ProviderTargetResolution;
+    try {
+      target = await resolveProviderTargetModel(
+        paseo,
+        settings,
+        agentProvider,
+      );
+    } catch (err) {
+      if (!this.isCurrent(agentId, generation)) {
+        return this.getState(agentId);
+      }
+      if (force) {
+        return this.setErrorState(
+          agentId,
+          sanitizeSuggestionError(err),
+          null,
+          generation,
+        );
+      }
+      return this.setIdle(agentId, generation);
+    }
+
+    if (!this.isCurrent(agentId, generation)) {
+      return this.getState(agentId);
+    }
+
+    if (target.kind === "disabled") {
+      return this.setIdle(agentId, generation);
+    }
+
+    if (target.kind === "unconfigured") {
+      const unconfiguredState: SuggestionState = {
+        agentId,
+        status: "unconfigured",
+        suggestion: null,
+        updatedAt: new Date().toISOString(),
+        modelUsed: null,
+        error: null,
+        provider: target.provider,
+        providerLabel: target.providerLabel,
+      };
+      return this.setStateAndNotify(
+        agentId,
+        unconfiguredState,
+        generation,
+      );
+    }
+
+    const modelUsed = target.value;
+    const provider = target.provider;
+    const providerLabel = target.providerLabel;
+
     this.setStateAndNotify(
       agentId,
       {
@@ -291,19 +488,15 @@ export class SuggestionService {
         updatedAt: new Date().toISOString(),
         modelUsed: null,
         error: null,
+        provider,
+        providerLabel,
       },
       generation,
     );
 
-    let modelUsed: string | null = null;
     let helper: { archive(): Promise<unknown> } | null = null;
 
     try {
-      modelUsed = await resolveTargetModel(paseo, settings, agentProvider);
-      if (!this.isCurrent(agentId, generation)) {
-        return this.getState(agentId);
-      }
-
       const effectiveLanguage = resolveEffectiveLanguage(
         settings.language,
         turns,
@@ -315,6 +508,9 @@ export class SuggestionService {
         title: "Prompt suggestion",
         config: {
           provider: modelUsed,
+          ...(target.thinkingOptionId
+            ? { thinkingOptionId: target.thinkingOptionId }
+            : {}),
           systemPrompt: buildSuggestionSystemPrompt(effectiveLanguage),
         },
         prompt: buildSuggestionUserPrompt(turns, effectiveLanguage),
@@ -355,6 +551,8 @@ export class SuggestionService {
           updatedAt: new Date().toISOString(),
           modelUsed,
           error: null,
+          provider,
+          providerLabel,
         };
         return this.setStateAndNotify(agentId, readyState, generation);
       }
@@ -372,6 +570,8 @@ export class SuggestionService {
           errorMessage,
           modelUsed,
           generation,
+          provider,
+          providerLabel,
         );
       }
       return this.setIdle(agentId, generation);
@@ -385,6 +585,8 @@ export class SuggestionService {
           sanitizeSuggestionError(err),
           modelUsed,
           generation,
+          provider,
+          providerLabel,
         );
       }
       return this.setIdle(agentId, generation);
@@ -404,8 +606,16 @@ export class SuggestionService {
     agent,
   }: {
     paseo: PaseoApi;
-    agent: Pick<PluginHookAgent, "id" | "cwd" | "provider">;
+    agent: Pick<PluginHookAgent, "id" | "cwd" | "provider"> & {
+      background?: boolean;
+      parentAgentId?: string | null;
+      parentAgent?: unknown;
+      labels?: Readonly<Record<string, string>> | null;
+    };
   }): Promise<void> {
+    if (isSubagentAgent(agent)) {
+      return;
+    }
     await this.generateForAgent({
       paseo,
       agentId: agent.id,

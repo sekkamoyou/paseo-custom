@@ -8,6 +8,37 @@ export interface ConversationTurn {
   text: string;
 }
 
+export interface SubagentAgentLike {
+  background?: boolean | null;
+  parentAgentId?: string | null;
+  parentAgent?: unknown;
+  labels?: Readonly<Record<string, string>> | null;
+}
+
+export function isSubagentAgent(
+  agent: SubagentAgentLike | null | undefined,
+): boolean {
+  if (!agent || typeof agent !== "object") {
+    return false;
+  }
+  if (agent.background === true) {
+    return true;
+  }
+  if (
+    typeof agent.parentAgentId === "string" &&
+    agent.parentAgentId.trim().length > 0
+  ) {
+    return true;
+  }
+  if (agent.parentAgent) {
+    return true;
+  }
+  const parentLabel = agent.labels?.["paseo.parent-agent-id"];
+  return (
+    typeof parentLabel === "string" && parentLabel.trim().length > 0
+  );
+}
+
 const FAST_MODEL_KEYWORDS = [
   "haiku",
   "flash",
@@ -507,6 +538,245 @@ export function pickFastestProviderModel(
     }
   }
   return best.value;
+}
+
+export function normalizeProviderKey(provider: string): string {
+  if (typeof provider !== "string") {
+    return "";
+  }
+  const trimmed = provider.trim().toLowerCase();
+  if (!trimmed) {
+    return "";
+  }
+  const slashIndex = trimmed.indexOf("/");
+  return (slashIndex >= 0 ? trimmed.slice(0, slashIndex) : trimmed).trim();
+}
+
+function isClaudeProviderKey(key: string): boolean {
+  return key === "claude" || key.startsWith("claude-");
+}
+
+function isCodexProviderKey(key: string): boolean {
+  return key === "codex" || key.startsWith("codex-");
+}
+
+function isGeminiProviderKey(key: string): boolean {
+  return (
+    key === "antigravity" || key === "gemini" || key.startsWith("gemini-")
+  );
+}
+
+export function isAutoSupportedProvider(provider: string): boolean {
+  const key = normalizeProviderKey(provider);
+  return (
+    isClaudeProviderKey(key) ||
+    isCodexProviderKey(key) ||
+    isGeminiProviderKey(key)
+  );
+}
+
+function providersShareFamily(a: string, b: string): boolean {
+  if (!a || !b) {
+    return false;
+  }
+  if (a === b) {
+    return true;
+  }
+  if (isClaudeProviderKey(a) && isClaudeProviderKey(b)) {
+    return true;
+  }
+  if (isCodexProviderKey(a) && isCodexProviderKey(b)) {
+    return true;
+  }
+  if (isGeminiProviderKey(a) && isGeminiProviderKey(b)) {
+    return true;
+  }
+  return false;
+}
+
+function modelMatchesProvider(
+  model: ModelOption,
+  providerKey: string,
+): boolean {
+  const modelProvider = normalizeProviderKey(model.provider ?? "");
+  if (providersShareFamily(modelProvider, providerKey)) {
+    return true;
+  }
+  const valueProvider = normalizeProviderKey(model.value ?? "");
+  return providersShareFamily(valueProvider, providerKey);
+}
+
+function getModelId(model: ModelOption): string {
+  const value = typeof model.value === "string" ? model.value : "";
+  const slashIndex = value.indexOf("/");
+  return slashIndex >= 0 ? value.slice(slashIndex + 1) : value;
+}
+
+function getModelMatchText(model: ModelOption): string {
+  return `${getModelId(model)} ${model.label ?? ""}`.toLowerCase();
+}
+
+export function isLegacyModel(model: ModelOption): boolean {
+  return (
+    model.legacy === true ||
+    /\b(?:legacy|previous release)\b/i.test(model.description ?? "")
+  );
+}
+
+function extractVersionTuple(model: ModelOption): number[] {
+  const text = `${getModelId(model)} ${model.label ?? ""}`;
+  for (const match of text.matchAll(/\d+(?:[.-]\d+)*/g)) {
+    const parts = match[0]
+      .split(/[.-]/)
+      .map((part) => Number.parseInt(part, 10));
+    if (parts.length === 0 || parts.length > 4) {
+      continue;
+    }
+    if (
+      parts.some(
+        (part) => !Number.isFinite(part) || part < 0 || part > 99,
+      )
+    ) {
+      continue;
+    }
+    return parts;
+  }
+  return [];
+}
+
+export function compareModelVersionDesc(
+  a: ModelOption,
+  b: ModelOption,
+): number {
+  const aParts = extractVersionTuple(a);
+  const bParts = extractVersionTuple(b);
+  const length = Math.max(aParts.length, bParts.length);
+  for (let index = 0; index < length; index += 1) {
+    const diff = (bParts[index] ?? 0) - (aParts[index] ?? 0);
+    if (diff !== 0) {
+      return diff;
+    }
+  }
+  return 0;
+}
+
+function pickLatestModel(
+  models: readonly ModelOption[],
+): ModelOption | null {
+  if (models.length === 0) {
+    return null;
+  }
+  return [...models].sort(compareModelVersionDesc)[0] ?? null;
+}
+
+function pickLatestFromTiers(
+  candidates: readonly ModelOption[],
+  tierMatchers: readonly ((model: ModelOption) => boolean)[],
+): ModelOption | null {
+  const nonLegacy = candidates.filter((model) => !isLegacyModel(model));
+  const legacy = candidates.filter((model) => isLegacyModel(model));
+  for (const pool of [nonLegacy, legacy]) {
+    for (const matches of tierMatchers) {
+      const picked = pickLatestModel(pool.filter(matches));
+      if (picked) {
+        return picked;
+      }
+    }
+  }
+  return null;
+}
+
+const HAIKU_MODEL_PATTERN = /\bhaiku\b/i;
+const CODEX_MINI_PATTERN = /\bmini\b/i;
+const CODEX_LUNA_NANO_SPARK_PATTERN =
+  /\b(?:luna|nano|spark)\b/i;
+const CODEX_SOL_PATTERN = /\bsol\b/i;
+const NON_GEMINI_MODEL_PATTERN =
+  /\b(?:claude|gpt|opus|sonnet|haiku)\b/i;
+const ORCHESTRATOR_MODEL_PATTERN = /orchestrator/i;
+const FLASH_LITE_MODEL_PATTERN = /\bflash[-_ ]?lite\b/i;
+const FLASH_MODEL_PATTERN = /\bflash\b/i;
+const HELIUM_MODEL_PATTERN = /\bhelium\b/i;
+const HYDROGEN_MODEL_PATTERN = /\bhydrogen\b/i;
+
+function matchesCodexFastTier(model: ModelOption): boolean {
+  return (
+    CODEX_SOL_PATTERN.test(getModelMatchText(model)) ||
+    isFastModelCandidate(getModelId(model), model.label)
+  );
+}
+
+function isEligibleGeminiModel(model: ModelOption): boolean {
+  const text = getModelMatchText(model);
+  return (
+    !NON_GEMINI_MODEL_PATTERN.test(text) &&
+    !ORCHESTRATOR_MODEL_PATTERN.test(text)
+  );
+}
+
+export function pickDefaultModelForProvider(
+  provider: string,
+  providerModels: readonly ModelOption[],
+): ModelOption | null {
+  const providerKey = normalizeProviderKey(provider);
+  if (
+    !providerKey ||
+    !Array.isArray(providerModels) ||
+    providerModels.length === 0 ||
+    !isAutoSupportedProvider(providerKey)
+  ) {
+    return null;
+  }
+
+  const matching = providerModels.filter(
+    (model) => model && modelMatchesProvider(model, providerKey),
+  );
+  if (matching.length === 0) {
+    return null;
+  }
+
+  if (isClaudeProviderKey(providerKey)) {
+    return pickLatestFromTiers(matching, [
+      (model) => HAIKU_MODEL_PATTERN.test(getModelMatchText(model)),
+    ]);
+  }
+
+  if (isCodexProviderKey(providerKey)) {
+    return pickLatestFromTiers(matching, [
+      (model) => CODEX_MINI_PATTERN.test(getModelMatchText(model)),
+      (model) =>
+        CODEX_LUNA_NANO_SPARK_PATTERN.test(getModelMatchText(model)),
+      matchesCodexFastTier,
+    ]);
+  }
+
+  if (isGeminiProviderKey(providerKey)) {
+    const eligible = matching.filter(isEligibleGeminiModel);
+    return pickLatestFromTiers(eligible, [
+      (model) => FLASH_LITE_MODEL_PATTERN.test(getModelMatchText(model)),
+      (model) => FLASH_MODEL_PATTERN.test(getModelMatchText(model)),
+      (model) => HELIUM_MODEL_PATTERN.test(getModelMatchText(model)),
+      (model) => HYDROGEN_MODEL_PATTERN.test(getModelMatchText(model)),
+    ]);
+  }
+
+  return null;
+}
+
+export function pickLightweightThinkingOptionId(
+  model: Pick<ModelOption, "thinkingOptionIds"> | null | undefined,
+): string | undefined {
+  const ids = model?.thinkingOptionIds;
+  if (!Array.isArray(ids)) {
+    return undefined;
+  }
+  if (ids.includes("off")) {
+    return "off";
+  }
+  if (ids.includes("low")) {
+    return "low";
+  }
+  return undefined;
 }
 
 export function buildSuggestionSystemPrompt(

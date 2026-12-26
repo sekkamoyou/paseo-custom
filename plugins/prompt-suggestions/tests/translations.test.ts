@@ -126,12 +126,67 @@ describe("prompt-suggestions i18n", () => {
         expect(resolveFor(locale, key).length).toBeGreaterThan(0);
       }
     }
+
+    expect(
+      resolveFor("en", "pill.configureProvider", { provider: "OpenCode" }),
+    ).toBe("Select model for OpenCode");
+    expect(
+      resolveFor("ko", "pill.configureProvider", { provider: "OpenCode" }),
+    ).toBe("OpenCode 모델 지정 필요");
+    expect(
+      resolveFor("ja", "pill.configureProvider", { provider: "OpenCode" }),
+    ).toBe("OpenCode のモデル設定が必要");
   });
 
-  test("resolves localized settings labels and options", () => {
-    expect(resolveFor("en", "settings.modelAuto")).toBe("Auto (Fastest)");
-    expect(resolveFor("ko", "settings.modelAuto")).toBe("자동 (가장 빠름)");
-    expect(resolveFor("ja", "settings.modelAuto")).toBe("自動 (最速)");
+  test("resolves localized settings labels and provider options", () => {
+    expect(resolveFor("en", "settings.providerAutoOption", {
+      model: "Haiku 5.5",
+    })).toBe("Auto (Haiku 5.5)");
+    expect(resolveFor("ko", "settings.providerAutoOption", {
+      model: "Haiku 5.5",
+    })).toBe("자동 (Haiku 5.5)");
+    expect(resolveFor("ja", "settings.providerAutoOption", {
+      model: "Haiku 5.5",
+    })).toBe("自動 (Haiku 5.5)");
+
+    expect(resolveFor("en", "settings.sectionProviders")).toBe(
+      "Models by provider",
+    );
+    expect(resolveFor("ko", "settings.sectionProviders")).toBe(
+      "제공자별 모델",
+    );
+    expect(resolveFor("ja", "settings.sectionProviders")).toBe(
+      "プロバイダー別モデル",
+    );
+
+    expect(resolveFor("en", "settings.providerDisabledOption")).toBe(
+      "Disabled",
+    );
+    expect(resolveFor("ko", "settings.providerDisabledOption")).toBe(
+      "사용 안 함",
+    );
+    expect(resolveFor("ja", "settings.providerDisabledOption")).toBe(
+      "無効",
+    );
+
+    expect(resolveFor("en", "settings.providerUnsetOption")).toBe(
+      "Not set (configuration required)",
+    );
+    expect(
+      resolveFor("en", "settings.providerUnconfiguredHint", {
+        provider: "OpenCode Go",
+      }),
+    ).toContain("OpenCode Go");
+    expect(
+      resolveFor("ko", "settings.providerUnconfiguredHint", {
+        provider: "OpenCode Go",
+      }),
+    ).toContain("OpenCode Go");
+    expect(
+      resolveFor("ja", "settings.providerUnconfiguredHint", {
+        provider: "OpenCode Go",
+      }),
+    ).toContain("OpenCode Go");
 
     expect(resolveFor("en", "settings.timeoutOption", { seconds: 20 })).toBe(
       "20s",

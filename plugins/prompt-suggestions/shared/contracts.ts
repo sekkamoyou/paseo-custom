@@ -7,8 +7,13 @@ export type SuggestionLanguage = z.infer<typeof SuggestionLanguageSchema>;
 export const PromptSuggestionsSettingsSchema = z.object({
   /** Automatically predict the next follow-up prompt after a turn completes. */
   enabled: z.boolean().default(true),
-  /** `"auto"` picks the fastest available lightweight model, or a `provider/model` string. */
+  /** Retained for backward compatibility; per-provider choices live in providerModels. */
   modelSelection: z.string().default("auto"),
+  /**
+   * Per-provider model selection keyed by normalized provider id. Values are
+   * `"auto"`, `"disabled"`, `"<provider>/<modelId>"`, or `""` (unset).
+   */
+  providerModels: z.record(z.string(), z.string()).default({}),
   /** Language for predicted prompts; `"auto"` follows the conversation language. */
   language: SuggestionLanguageSchema.default("auto"),
   /** Show the compact "Suggesting…" pill while a prediction is in flight. */
@@ -25,6 +30,7 @@ export const DEFAULT_PROMPT_SUGGESTIONS_SETTINGS: PromptSuggestionsSettingsValue
   {
     enabled: true,
     modelSelection: "auto",
+    providerModels: {},
     language: "auto",
     showLoading: true,
     timeoutSec: 20,
@@ -42,6 +48,7 @@ export const SuggestionStatusSchema = z.enum([
   "loading",
   "ready",
   "error",
+  "unconfigured",
 ]);
 export type SuggestionStatus = z.infer<typeof SuggestionStatusSchema>;
 
@@ -52,6 +59,8 @@ export const SuggestionStateSchema = z.object({
   updatedAt: z.string().nullable(),
   modelUsed: z.string().nullable(),
   error: z.string().nullable(),
+  provider: z.string().nullable().default(null),
+  providerLabel: z.string().nullable().default(null),
 });
 
 export type SuggestionState = z.infer<typeof SuggestionStateSchema>;
@@ -61,9 +70,23 @@ export const ModelOptionSchema = z.object({
   label: z.string(),
   provider: z.string(),
   isFastCandidate: z.boolean(),
+  legacy: z.boolean().optional(),
+  description: z.string().optional(),
+  thinkingOptionIds: z.array(z.string()).optional(),
 });
 
 export type ModelOption = z.infer<typeof ModelOptionSchema>;
+
+export const ProviderModelCatalogSchema = z.object({
+  provider: z.string(),
+  label: z.string(),
+  hasAutoDefault: z.boolean(),
+  autoModelValue: z.string().nullable(),
+  autoModelLabel: z.string().nullable(),
+  models: z.array(ModelOptionSchema),
+});
+
+export type ProviderModelCatalog = z.infer<typeof ProviderModelCatalogSchema>;
 
 export const suggestionGetRpc = defineRpc({
   name: "suggestions.get",
@@ -86,7 +109,10 @@ export const suggestionRegenerateRpc = defineRpc({
 export const suggestionModelsListRpc = defineRpc({
   name: "suggestions.models.list",
   input: z.object({}),
-  output: z.object({ models: z.array(ModelOptionSchema) }),
+  output: z.object({
+    models: z.array(ModelOptionSchema),
+    providers: z.array(ProviderModelCatalogSchema),
+  }),
 });
 
 export const suggestionWatchSubscription = defineSubscription({

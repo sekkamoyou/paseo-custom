@@ -9,16 +9,37 @@ import {
   suggestionRegenerateRpc,
   suggestionWatchSubscription,
 } from "./shared/contracts";
+import { isSubagentAgent } from "./shared/suggestion-logic";
 import {
   SuggestionService,
-  listAvailableModels,
+  listAvailableProviderCatalog,
 } from "./server/suggestion-service";
 
-type PaseoApi = Parameters<typeof listAvailableModels>[0];
+type PaseoApi = Parameters<typeof listAvailableProviderCatalog>[0];
 
 interface AgentTarget {
   cwd: string;
   provider: string;
+  background?: boolean;
+  parentAgentId?: string | null;
+  labels?: Readonly<Record<string, string>> | null;
+}
+
+function toAgentTarget(agent: {
+  cwd: string;
+  provider: string;
+  background?: boolean;
+  labels?: Readonly<Record<string, string>>;
+  parentAgentId?: string | null;
+}): AgentTarget {
+  return {
+    cwd: agent.cwd,
+    provider: agent.provider,
+    background: agent.background,
+    parentAgentId:
+      (agent as { parentAgentId?: string | null }).parentAgentId ?? null,
+    labels: agent.labels ?? null,
+  };
 }
 
 async function resolveAgentTarget(
@@ -30,12 +51,12 @@ async function resolveAgentTarget(
     const refreshed = await handle.refresh();
     const agent = refreshed?.agent ?? handle.current();
     if (agent) {
-      return { cwd: agent.cwd, provider: agent.provider };
+      return toAgentTarget(agent);
     }
   } catch {
     const current = handle.current();
     if (current) {
-      return { cwd: current.cwd, provider: current.provider };
+      return toAgentTarget(current);
     }
   }
   return null;
@@ -79,6 +100,9 @@ export default function contribute(server: PluginServerContext) {
         "Agent is no longer available.",
       );
     }
+    if (isSubagentAgent(target)) {
+      return service.getState(input.agentId);
+    }
     return service.generateForAgent({
       paseo: context.paseo,
       agentId: input.agentId,
@@ -90,8 +114,8 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(suggestionModelsListRpc, async (_input, context) => {
-    const models = await listAvailableModels(context.paseo);
-    return { models };
+    const catalog = await listAvailableProviderCatalog(context.paseo);
+    return { models: catalog.models, providers: catalog.providers };
   });
 
   server.handle(suggestionWatchSubscription, (input, context) => {
@@ -120,16 +144,17 @@ export default function contribute(server: PluginServerContext) {
   const removeTurnBefore = server.addHook(
     "agent.turn.before",
     async ({ agent }) => {
-      if (!agent.background) {
-        service.cancelAndReset(agent.id);
+      if (isSubagentAgent(agent)) {
+        return;
       }
+      service.cancelAndReset(agent.id);
     },
   );
 
   const removeTurnAfter = server.addHook(
     "agent.turn.after",
     async ({ agent, outcome }, context) => {
-      if (agent.background || outcome.kind !== "completed") {
+      if (isSubagentAgent(agent) || outcome.kind !== "completed") {
         return;
       }
       void service

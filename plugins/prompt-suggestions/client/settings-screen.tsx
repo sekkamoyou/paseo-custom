@@ -20,6 +20,7 @@ import {
   suggestionModelsListRpc,
   type PromptSuggestionsSettingsValues,
 } from "../shared/contracts";
+import { normalizeProviderKey } from "../shared/suggestion-logic";
 import { messages } from "./i18n";
 
 const TIMEOUT_OPTIONS = [10, 15, 20, 30] as const;
@@ -61,23 +62,7 @@ export function PromptSuggestionsSettingsScreen({
     }
   }
 
-  const liveModels = modelsQuery.data?.models ?? [];
-  const modelOptions: { label: string; value: string }[] = [
-    { label: t("settings.modelAuto"), value: "auto" },
-    ...liveModels.map((model) => ({
-      label: model.label,
-      value: model.value,
-    })),
-  ];
-  if (
-    values.modelSelection !== "auto" &&
-    !modelOptions.some((option) => option.value === values.modelSelection)
-  ) {
-    modelOptions.push({
-      label: values.modelSelection,
-      value: values.modelSelection,
-    });
-  }
+  const providers = modelsQuery.data?.providers ?? [];
 
   const languageOptions = [
     { label: t("settings.languageAuto"), value: "auto" },
@@ -109,16 +94,6 @@ export function PromptSuggestionsSettingsScreen({
             disabled={!canSave}
             onValueChange={(next) =>
               void saveSettings({ ...values, enabled: next })
-            }
-          />
-          <SettingsSelect
-            label={t("settings.modelLabel")}
-            hint={t("settings.modelHint")}
-            value={values.modelSelection}
-            options={modelOptions}
-            disabled={!canSave}
-            onValueChange={(next) =>
-              void saveSettings({ ...values, modelSelection: next })
             }
           />
           <SettingsSelect
@@ -164,6 +139,93 @@ export function PromptSuggestionsSettingsScreen({
               }
             }}
           />
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title={t("settings.sectionProviders")}>
+        <SettingsCard>
+          {providers.map((provider) => {
+            const providerKey = normalizeProviderKey(provider.provider);
+            const savedValue =
+              values.providerModels?.[providerKey]?.trim() ?? "";
+            const selectValue =
+              savedValue === "" && provider.hasAutoDefault
+                ? "auto"
+                : savedValue;
+            const options: { label: string; value: string }[] = [];
+
+            if (provider.hasAutoDefault && provider.autoModelValue) {
+              options.push({
+                label: t("settings.providerAutoOption", {
+                  model:
+                    provider.autoModelLabel ?? provider.autoModelValue,
+                }),
+                value: "auto",
+              });
+            } else {
+              options.push({
+                label: t("settings.providerUnsetOption"),
+                value: "",
+              });
+            }
+
+            options.push({
+              label: t("settings.providerDisabledOption"),
+              value: "disabled",
+            });
+
+            for (const model of provider.models) {
+              options.push({
+                label:
+                  model.legacy === true
+                    ? `${model.label} · ${t("settings.providerLegacyTag")}`
+                    : model.label,
+                value: model.value,
+              });
+            }
+
+            if (!options.some((option) => option.value === selectValue)) {
+              options.push({
+                label:
+                  selectValue === "auto"
+                    ? t("settings.providerAutoOption", {
+                        model:
+                          provider.autoModelLabel ?? provider.label,
+                      })
+                    : selectValue,
+                value: selectValue,
+              });
+            }
+
+            const hint =
+              provider.hasAutoDefault && provider.autoModelLabel
+                ? t("settings.providerAutoHint", {
+                    model: provider.autoModelLabel,
+                  })
+                : t("settings.providerUnconfiguredHint", {
+                    provider: provider.label || provider.provider,
+                  });
+
+            return (
+              <SettingsSelect
+                key={provider.provider}
+                label={provider.label || provider.provider}
+                hint={hint}
+                value={selectValue}
+                options={options}
+                disabled={!canSave}
+                onValueChange={(next) => {
+                  void saveSettings({
+                    ...values,
+                    providerModels: {
+                      ...(values.providerModels ?? {}),
+                      [providerKey]: next,
+                    },
+                  });
+                }}
+              />
+            );
+          })}
         </SettingsCard>
       </SettingsSection>
 

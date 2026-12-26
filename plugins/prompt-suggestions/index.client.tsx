@@ -1,9 +1,13 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { messages } from "./client/i18n";
 import { PromptSuggestionsSettingsScreen } from "./client/settings-screen";
-import { PromptSuggestionPill } from "./client/suggestion-pill";
+import { createSuggestionPill } from "./client/suggestion-pill";
 
 export default function contribute(client: PluginClientContext) {
+  const PromptSuggestionPill = createSuggestionPill({
+    onOpenSettings: () => client.openSettings("settings"),
+  });
+
   const cleanups = [
     client.addComposerPillItem({
       id: "prompt-suggestion-pill",
