@@ -5,6 +5,11 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 
 ## `section-sidebar`
 
+### `0.6.4` (2026-12-27)
+- **Projectless workspace crash fix (Android / Paseo 0.22.4+)**: Guarded nullable `workspace.project` and `agent.workspace` references across sidebar grouping, project icons, and workspace badges so `managed` / projectless workspaces no longer throw `TypeError: Cannot read property 'key' of null`, and grouped truly root-level projectless workspaces into a single per-host **No project** group.
+- **Collapsible nested subagent workspaces**: Displays subagent workspaces directly beneath their parent workspace row as an indented, collapsible list with per-device persisted collapse state, a child-count / running-activity toggle badge, and automatic expansion while searching (while leaving regular worktree workspaces at the top level).
+- **Internal sidebar error boundary**: Added a self-contained fallback error view with error details, copy, and retry controls so unexpected render failures never get silently swallowed.
+
 ### `0.6.3` (2026-12-27)
 - **Prevent status label truncation**: Keep workspace and active-session status labels (`Running`, `실행 중`, etc.) from truncating to ellipsis when paired with branch names and large diff stats by disabling flex-shrinking on status text and allowing branch/host metadata to absorb narrow widths.
 
@@ -50,6 +55,9 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 - Initial release with custom collapsible sections, drag-and-drop project/workspace reordering, right-click editing, multi-host filtering, automatic project icons, optional path-based auto-categorization, optional `split-view` integration, and EN/KO/JA localization.
 
 ## `split-view`
+
+### `0.1.3` (2026-12-27)
+- **Projectless workspace safety & parent project name inheritance**: Guarded nullable `workspace.project` and `agent.workspace` references in the Session Picker and resolved inherited parent workspace project names cleanly for `managed` subagent workspaces.
 
 ### `0.1.2` (2026-12-25)
 - **Plugin icon**: Added a 512×512 PNG manifest icon (`assets/icon.png`) styled as a cohesive violet squircle featuring the split two-pane `Columns2` glyph.
