@@ -1047,8 +1047,10 @@ function ActiveWorkspaceRow({
               <View style={styles.activeRunningStatusRow}>
                 <RunningSpinner size={10} color={indicatorColor} />
                 <SidebarText
+                  numberOfLines={1}
                   style={[
-                    styles.activeRunningStatusText,
+                    styles.statusMetaText,
+                    styles.runningMetaText,
                     { color: indicatorColor },
                   ]}
                 >
@@ -1057,8 +1059,9 @@ function ActiveWorkspaceRow({
               </View>
             ) : statusLabel ? (
               <SidebarText
+                numberOfLines={1}
                 style={[
-                  styles.activeStatusText,
+                  styles.statusMetaText,
                   { color: indicatorColor },
                 ]}
               >
@@ -1339,7 +1342,7 @@ function WorkspaceRowItem({
                     <SidebarText
                       numberOfLines={1}
                       style={[
-                        styles.metaText,
+                        styles.statusMetaText,
                         styles.runningMetaText,
                         { color: indicatorColor },
                       ]}
@@ -1348,7 +1351,10 @@ function WorkspaceRowItem({
                     </SidebarText>
                   </View>
                 ) : (
-                  <SidebarText numberOfLines={1} style={[styles.metaText, { color: indicatorColor }]}>
+                  <SidebarText
+                    numberOfLines={1}
+                    style={[styles.statusMetaText, { color: indicatorColor }]}
+                  >
                     {workspace.indicatorLabel}
                   </SidebarText>
                 )
@@ -5058,18 +5064,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 4,
     flexShrink: 0,
-    maxWidth: "100%",
-  },
-  activeRunningStatusText: {
-    fontSize: 11,
-    fontWeight: "600",
-    flexShrink: 1,
-  },
-  activeStatusText: {
-    fontSize: 11,
-    fontWeight: "600",
-    flexShrink: 0,
-    maxWidth: "100%",
   },
   activeSeparatorText: {
     fontSize: 11,
@@ -5317,6 +5311,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 6,
     minWidth: 0,
+    overflow: "hidden",
   },
   branchRow: {
     flexDirection: "row",
@@ -5344,12 +5339,15 @@ const styles = StyleSheet.create({
     flexShrink: 1,
     minWidth: 0,
   },
+  statusMetaText: {
+    fontSize: 11,
+    flexShrink: 0,
+  },
   runningStatusRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
-    flexShrink: 1,
-    minWidth: 0,
+    flexShrink: 0,
   },
   runningMetaText: {
     fontWeight: "600",
