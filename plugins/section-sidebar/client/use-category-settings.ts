@@ -355,12 +355,15 @@ export function useSidebarCollapseState() {
   const uiState = useSettings(sidebarUiSettings);
   const [localCollapsedSections, setLocalCollapsedSections] = useState<string[]>([]);
   const [localCollapsedProjects, setLocalCollapsedProjects] = useState<string[]>([]);
+  const [localCollapsedParentWorkspaces, setLocalCollapsedParentWorkspaces] =
+    useState<string[]>([]);
   const [localSortMode, setLocalSortMode] = useState<SidebarSortMode>(
     DEFAULT_SIDEBAR_SORT_MODE,
   );
   const hydratedRef = useRef(false);
   const collapsedSectionsRef = useRef<string[]>([]);
   const collapsedProjectsRef = useRef<string[]>([]);
+  const collapsedParentWorkspacesRef = useRef<string[]>([]);
   const sortModeRef = useRef<SidebarSortMode>(DEFAULT_SIDEBAR_SORT_MODE);
 
   useEffect(() => {
@@ -368,13 +371,17 @@ export function useSidebarCollapseState() {
       hydratedRef.current = true;
       const nextSections = uiState.values.collapsedSectionIds;
       const nextProjects = uiState.values.collapsedProjectKeys;
+      const nextParentWorkspaces =
+        uiState.values.collapsedParentWorkspaceKeys ?? [];
       const nextSortMode =
         uiState.values.sortMode ?? DEFAULT_SIDEBAR_SORT_MODE;
       collapsedSectionsRef.current = nextSections;
       collapsedProjectsRef.current = nextProjects;
+      collapsedParentWorkspacesRef.current = nextParentWorkspaces;
       sortModeRef.current = nextSortMode;
       setLocalCollapsedSections(nextSections);
       setLocalCollapsedProjects(nextProjects);
+      setLocalCollapsedParentWorkspaces(nextParentWorkspaces);
       setLocalSortMode(nextSortMode);
     }
   }, [uiState]);
@@ -383,6 +390,7 @@ export function useSidebarCollapseState() {
     (
       nextSections: string[],
       nextProjects: string[],
+      nextParentWorkspaces: string[],
       nextSortMode: SidebarSortMode,
     ) => {
       if (uiState.status !== "ready") {
@@ -392,6 +400,7 @@ export function useSidebarCollapseState() {
         {
           collapsedSectionIds: nextSections,
           collapsedProjectKeys: nextProjects,
+          collapsedParentWorkspaceKeys: nextParentWorkspaces,
           sortMode: nextSortMode,
         },
         uiState.revision,
@@ -410,6 +419,7 @@ export function useSidebarCollapseState() {
         persist(
           next,
           collapsedProjectsRef.current,
+          collapsedParentWorkspacesRef.current,
           sortModeRef.current,
         );
         return next;
@@ -428,6 +438,26 @@ export function useSidebarCollapseState() {
         persist(
           collapsedSectionsRef.current,
           next,
+          collapsedParentWorkspacesRef.current,
+          sortModeRef.current,
+        );
+        return next;
+      });
+    },
+    [persist],
+  );
+
+  const toggleParentWorkspace = useCallback(
+    (workspaceKey: string) => {
+      setLocalCollapsedParentWorkspaces((prev) => {
+        const next = prev.includes(workspaceKey)
+          ? prev.filter((key) => key !== workspaceKey)
+          : [...prev, workspaceKey];
+        collapsedParentWorkspacesRef.current = next;
+        persist(
+          collapsedSectionsRef.current,
+          collapsedProjectsRef.current,
+          next,
           sortModeRef.current,
         );
         return next;
@@ -443,6 +473,7 @@ export function useSidebarCollapseState() {
       persist(
         collapsedSectionsRef.current,
         collapsedProjectsRef.current,
+        collapsedParentWorkspacesRef.current,
         mode,
       );
     },
@@ -452,8 +483,10 @@ export function useSidebarCollapseState() {
   return {
     collapsedSections: new Set(localCollapsedSections),
     collapsedProjects: new Set(localCollapsedProjects),
+    collapsedParentWorkspaces: new Set(localCollapsedParentWorkspaces),
     toggleSection,
     toggleProject,
+    toggleParentWorkspace,
     sortMode: localSortMode,
     setSortMode,
   };

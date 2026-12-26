@@ -23,14 +23,31 @@ import {
   useWorkspace,
   useWorkspaces,
 } from "@getpaseo/plugin/client";
-import { Icon, ProviderIcon, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  copyText,
+  Icon,
+  ProviderIcon,
+  ScrollView,
+  TextInput,
+  useToast,
+} from "@getpaseo/plugin/client/ui";
+import {
+  Component,
+  type ErrorInfo,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Animated,
   Easing,
   Platform,
   type PointerEvent,
   Pressable,
+  ScrollView as NativeScrollView,
   type StyleProp,
   StyleSheet,
   Text,
@@ -56,6 +73,7 @@ import {
   type CategorySection,
   type CategorySettingsValues,
   type ProjectCustomIcon,
+  type WorkspaceProjectOrigin,
   UNASSIGNED_SECTION_ID,
   applySavedOrder,
   applySavedWorkspaceOrder,
@@ -63,7 +81,10 @@ import {
   extractParentDirectory,
   getSectionColorHex,
   insertKeyRelative,
+  isNoProjectRefKey,
+  partitionNestedWorkspaces,
   reorderKeys,
+  resolveEffectiveWorkspaceProject,
   resolveProjectCustomIcon,
   resolveProjectSection,
 } from "../shared/categories";
@@ -129,6 +150,19 @@ interface WorkspaceDragState {
   draggingKey: string;
   targetKey: string;
   position: DropPosition;
+}
+
+interface WorkspaceNestMeta {
+  key: string;
+  hostId: string;
+  parentWorkspaceKey: string | null;
+  hasParentAgent: boolean;
+  isProjectless: boolean;
+  title: string;
+  name: string;
+  branch: string;
+  displayName: string;
+  indicator: string;
 }
 
 function getPointerClientY(event: PointerEvent): number {
@@ -594,7 +628,7 @@ function compareAgents(a: PluginAgentSnapshot, b: PluginAgentSnapshot): number {
   if (statusDiff !== 0) {
     return statusDiff;
   }
-  return b.lastActivityAt.localeCompare(a.lastActivityAt);
+  return (b.lastActivityAt ?? "").localeCompare(a.lastActivityAt ?? "");
 }
 
 function isLightHexOrRgb(color: string): boolean {
@@ -953,6 +987,7 @@ interface ActiveWorkspaceRowProps {
   compact: boolean;
   isActive: boolean;
   hostLabel?: string | null;
+  fallbackProjectName?: string | null;
   onPress(ref: WorkspaceRef): void;
   onEdit(workspace: PluginWorkspaceSnapshot): void;
   onOpenInSplit?: OpenWorkspaceInSplit;
@@ -965,6 +1000,7 @@ function ActiveWorkspaceRow({
   compact,
   isActive,
   hostLabel,
+  fallbackProjectName,
   onPress,
   onEdit,
   onOpenInSplit,
@@ -997,6 +1033,8 @@ function ActiveWorkspaceRow({
   );
   const showActions = compact || hovered;
   const isHighlighted = isActive || hovered;
+  const projectDisplayName =
+    workspace.projectDisplayName || fallbackProjectName || "";
 
   return (
     <View
@@ -1068,7 +1106,7 @@ function ActiveWorkspaceRow({
                 {statusLabel}
               </SidebarText>
             ) : null}
-            {workspace.projectDisplayName ? (
+            {projectDisplayName ? (
               <>
                 <SidebarText
                   style={[
@@ -1085,7 +1123,7 @@ function ActiveWorkspaceRow({
                     { color: theme.colors.foregroundMuted },
                   ]}
                 >
-                  {workspace.projectDisplayName}
+                  {projectDisplayName}
                 </SidebarText>
               </>
             ) : null}
@@ -1157,9 +1195,18 @@ interface WorkspaceRowItemProps {
   workspaceRef: WorkspaceRef;
   orderedWorkspaceKeys: readonly string[];
   agentRefs: readonly AgentRef[];
+  agentsByWorkspaceKey: ReadonlyMap<string, readonly AgentRef[]>;
+  activeWorkspaceKey: string | null;
+  childWorkspaceRefsByParentKey: ReadonlyMap<string, readonly WorkspaceRef[]>;
+  runningChildCountByParentKey: ReadonlyMap<string, number>;
+  collapsedParentWorkspaces: ReadonlySet<string>;
+  onToggleParentWorkspace(workspaceKey: string): void;
+  searchActive: boolean;
   theme: PluginTheme;
   compact: boolean;
   isActive: boolean;
+  isNestedChild?: boolean;
+  nestingDepth?: number;
   hostLabel?: string | null;
   drag: WorkspaceDragController;
   dragEnabled?: boolean;
@@ -1173,9 +1220,18 @@ function WorkspaceRowItem({
   workspaceRef,
   orderedWorkspaceKeys,
   agentRefs,
+  agentsByWorkspaceKey,
+  activeWorkspaceKey,
+  childWorkspaceRefsByParentKey,
+  runningChildCountByParentKey,
+  collapsedParentWorkspaces,
+  onToggleParentWorkspace,
+  searchActive,
   theme,
   compact,
   isActive,
+  isNestedChild = false,
+  nestingDepth = 0,
   hostLabel,
   drag,
   dragEnabled = true,
@@ -1206,6 +1262,14 @@ function WorkspaceRowItem({
   const isHighlighted = isActive || hovered;
   const primaryAgentRef = agentRefs[0];
   const hasMultipleAgents = agentRefs.length > 1;
+  const childWorkspaceRefs =
+    childWorkspaceRefsByParentKey.get(workspace.ref.key) ?? [];
+  const hasChildWorkspaces = childWorkspaceRefs.length > 0;
+  const childWorkspaceKeys = childWorkspaceRefs.map((ref) => ref.key);
+  const runningChildCount =
+    runningChildCountByParentKey.get(workspace.ref.key) ?? 0;
+  const childWorkspacesExpanded =
+    searchActive || !collapsedParentWorkspaces.has(workspace.ref.key);
 
   const isDraggingSelf =
     dragEnabled &&
@@ -1235,6 +1299,7 @@ function WorkspaceRowItem({
   };
 
   return (
+    <>
     <View
       {...contextMenuProps(() => onEdit(workspace))}
       onLayout={(event) => {
@@ -1259,6 +1324,7 @@ function WorkspaceRowItem({
       onPointerLeave={() => setHovered(false)}
       style={[
         styles.workspaceRowOuter,
+        isNestedChild ? styles.workspaceRowOuterNested : null,
         {
           opacity: isDraggingSelf ? 0.38 : 1,
           backgroundColor: isActive
@@ -1307,6 +1373,15 @@ function WorkspaceRowItem({
           { opacity: pressed && !drag.dragState ? 0.75 : 1 },
         ]}
       >
+        {isNestedChild ? (
+          <View style={styles.nestedChildMarker}>
+            <Icon
+              name="CornerDownRight"
+              size={10}
+              color={theme.colors.foregroundMuted}
+            />
+          </View>
+        ) : null}
         <WorkspaceLeadingIcon
           workspace={workspace}
           primaryAgentRef={primaryAgentRef ?? null}
@@ -1327,6 +1402,61 @@ function WorkspaceRowItem({
             >
               {label}
             </SidebarText>
+            {hasChildWorkspaces ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("sidebar.toggleSubagentsLabel", {
+                  count: childWorkspaceRefs.length,
+                })}
+                hitSlop={4}
+                onPointerDown={(event) => {
+                  event.stopPropagation?.();
+                }}
+                onPress={(event) => {
+                  event.stopPropagation?.();
+                  onToggleParentWorkspace(workspace.ref.key);
+                }}
+                style={({ pressed }) => [
+                  styles.subagentToggle,
+                  {
+                    backgroundColor: pressed
+                      ? theme.colors.surface2
+                      : theme.colors.surface1,
+                    borderColor: theme.colors.border,
+                  },
+                ]}
+              >
+                <View style={styles.subagentToggleIcon}>
+                  <Icon
+                    name={childWorkspacesExpanded ? "ChevronDown" : "ChevronRight"}
+                    size={10}
+                    color={theme.colors.foregroundMuted}
+                  />
+                </View>
+                <View style={styles.subagentToggleIcon}>
+                  <Icon
+                    name="CornerDownRight"
+                    size={10}
+                    color={theme.colors.foregroundMuted}
+                  />
+                </View>
+                <SidebarText
+                  style={[
+                    styles.subagentToggleCount,
+                    { color: theme.colors.foregroundMuted },
+                  ]}
+                >
+                  {childWorkspaceRefs.length}
+                </SidebarText>
+                {!childWorkspacesExpanded && runningChildCount > 0 ? (
+                  <PulsingDot
+                    size={5}
+                    color={getRunningColor(theme)}
+                    style={styles.projectRunningDot}
+                  />
+                ) : null}
+              </Pressable>
+            ) : null}
           </View>
 
           {showBranch ||
@@ -1453,6 +1583,43 @@ function WorkspaceRowItem({
         </Pressable>
       </View>
     </View>
+    {hasChildWorkspaces && childWorkspacesExpanded ? (
+      <View
+        style={[
+          styles.nestedWorkspaceList,
+          nestingDepth > 0 ? styles.nestedWorkspaceListDeep : null,
+          { borderLeftColor: theme.colors.border },
+        ]}
+      >
+        {childWorkspaceRefs.map((childRef) => (
+          <WorkspaceRowItem
+            key={childRef.key}
+            projectKey={projectKey}
+            workspaceRef={childRef}
+            orderedWorkspaceKeys={childWorkspaceKeys}
+            agentRefs={agentsByWorkspaceKey.get(childRef.key) ?? []}
+            agentsByWorkspaceKey={agentsByWorkspaceKey}
+            activeWorkspaceKey={activeWorkspaceKey}
+            childWorkspaceRefsByParentKey={childWorkspaceRefsByParentKey}
+            runningChildCountByParentKey={runningChildCountByParentKey}
+            collapsedParentWorkspaces={collapsedParentWorkspaces}
+            onToggleParentWorkspace={onToggleParentWorkspace}
+            searchActive={searchActive}
+            theme={theme}
+            compact={compact}
+            isActive={activeWorkspaceKey === childRef.key}
+            isNestedChild
+            nestingDepth={nestingDepth + 1}
+            drag={drag}
+            dragEnabled={false}
+            onPress={onPress}
+            onEdit={onEdit}
+            onOpenInSplit={onOpenInSplit}
+          />
+        ))}
+      </View>
+    ) : null}
+    </>
   );
 }
 
@@ -1619,6 +1786,11 @@ interface ProjectGroupItemProps {
   workspaceRefs: readonly WorkspaceRef[];
   savedWorkspaceOrder?: readonly string[];
   agentsByWorkspaceKey: ReadonlyMap<string, readonly AgentRef[]>;
+  childWorkspaceRefsByParentKey: ReadonlyMap<string, readonly WorkspaceRef[]>;
+  runningChildCountByParentKey: ReadonlyMap<string, number>;
+  collapsedParentWorkspaces: ReadonlySet<string>;
+  onToggleParentWorkspace(workspaceKey: string): void;
+  searchActive: boolean;
   settings: CategorySettingsValues;
   theme: PluginTheme;
   compact: boolean;
@@ -1645,6 +1817,11 @@ function ProjectGroupItem({
   workspaceRefs,
   savedWorkspaceOrder,
   agentsByWorkspaceKey,
+  childWorkspaceRefsByParentKey,
+  runningChildCountByParentKey,
+  collapsedParentWorkspaces,
+  onToggleParentWorkspace,
+  searchActive,
   settings,
   theme,
   compact,
@@ -1910,6 +2087,13 @@ function ProjectGroupItem({
                 workspaceRef={wsRef}
                 orderedWorkspaceKeys={orderedWorkspaceKeys}
                 agentRefs={agentsByWorkspaceKey.get(wsRef.key) ?? []}
+                agentsByWorkspaceKey={agentsByWorkspaceKey}
+                activeWorkspaceKey={activeWorkspaceKey}
+                childWorkspaceRefsByParentKey={childWorkspaceRefsByParentKey}
+                runningChildCountByParentKey={runningChildCountByParentKey}
+                collapsedParentWorkspaces={collapsedParentWorkspaces}
+                onToggleParentWorkspace={onToggleParentWorkspace}
+                searchActive={searchActive}
                 theme={theme}
                 compact={compact}
                 isActive={activeWorkspaceKey === wsRef.key}
@@ -1954,6 +2138,11 @@ interface FallbackProjectGroupItemProps {
   workspaceRefs: readonly WorkspaceRef[];
   savedWorkspaceOrder?: readonly string[];
   agentsByWorkspaceKey: ReadonlyMap<string, readonly AgentRef[]>;
+  childWorkspaceRefsByParentKey: ReadonlyMap<string, readonly WorkspaceRef[]>;
+  runningChildCountByParentKey: ReadonlyMap<string, number>;
+  collapsedParentWorkspaces: ReadonlySet<string>;
+  onToggleParentWorkspace(workspaceKey: string): void;
+  searchActive: boolean;
   settings: CategorySettingsValues;
   theme: PluginTheme;
   compact: boolean;
@@ -1981,6 +2170,11 @@ function FallbackProjectGroupItem({
   workspaceRefs,
   savedWorkspaceOrder,
   agentsByWorkspaceKey,
+  childWorkspaceRefsByParentKey,
+  runningChildCountByParentKey,
+  collapsedParentWorkspaces,
+  onToggleParentWorkspace,
+  searchActive,
   settings,
   theme,
   compact,
@@ -2022,12 +2216,30 @@ function FallbackProjectGroupItem({
     return null;
   }
 
+  const isNoProject = isNoProjectRefKey(projectKey);
+  const projectRef = firstWorkspace.project?.key
+    ? firstWorkspace.project
+    : ({
+        kind: "project",
+        hostId: firstWorkspace.hostId,
+        id: firstWorkspace.projectId || projectKey,
+        key: projectKey,
+      } as unknown as ProjectRef);
   const syntheticProject: PluginProjectSnapshot = {
-    ref: firstWorkspace.project,
+    ref: projectRef,
     hostId: firstWorkspace.hostId,
-    displayName: firstWorkspace.projectDisplayName,
-    rootPath: firstWorkspace.projectRootPath,
-    kind: firstWorkspace.projectKind,
+    displayName: isNoProject
+      ? t("common.noProject")
+      : firstWorkspace.projectDisplayName ||
+        firstWorkspace.title ||
+        firstWorkspace.name ||
+        projectKey,
+    rootPath: isNoProject
+      ? ""
+      : firstWorkspace.projectRootPath || firstWorkspace.directory || "",
+    kind: isNoProject
+      ? "directory"
+      : firstWorkspace.projectKind ?? "directory",
     iconRevision: null,
   };
 
@@ -2210,23 +2422,25 @@ function FallbackProjectGroupItem({
           >
             <Icon name="MoreHorizontal" size={14} color={theme.colors.foregroundMuted} />
           </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("sidebar.openProjectLabel", {
-              name: syntheticProject.displayName,
-            })}
-            hitSlop={4}
-            onPress={() => onOpenProject(syntheticProject.ref)}
-            style={({ pressed }) => [
-              styles.rowActionBtn,
-              {
-                opacity: showActions ? 1 : 0.45,
-                backgroundColor: pressed ? theme.colors.surface2 : "transparent",
-              },
-            ]}
-          >
-            <Icon name="Plus" size={14} color={theme.colors.foregroundMuted} />
-          </Pressable>
+          {firstWorkspace.project != null ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("sidebar.openProjectLabel", {
+                name: syntheticProject.displayName,
+              })}
+              hitSlop={4}
+              onPress={() => onOpenProject(syntheticProject.ref)}
+              style={({ pressed }) => [
+                styles.rowActionBtn,
+                {
+                  opacity: showActions ? 1 : 0.45,
+                  backgroundColor: pressed ? theme.colors.surface2 : "transparent",
+                },
+              ]}
+            >
+              <Icon name="Plus" size={14} color={theme.colors.foregroundMuted} />
+            </Pressable>
+          ) : null}
         </View>
       </View>
 
@@ -2244,6 +2458,13 @@ function FallbackProjectGroupItem({
               workspaceRef={wsRef}
               orderedWorkspaceKeys={orderedWorkspaceKeys}
               agentRefs={agentsByWorkspaceKey.get(wsRef.key) ?? []}
+              agentsByWorkspaceKey={agentsByWorkspaceKey}
+              activeWorkspaceKey={activeWorkspaceKey}
+              childWorkspaceRefsByParentKey={childWorkspaceRefsByParentKey}
+              runningChildCountByParentKey={runningChildCountByParentKey}
+              collapsedParentWorkspaces={collapsedParentWorkspaces}
+              onToggleParentWorkspace={onToggleParentWorkspace}
+              searchActive={searchActive}
               theme={theme}
               compact={compact}
               isActive={activeWorkspaceKey === wsRef.key}
@@ -2652,8 +2873,172 @@ function ActiveSessionsHeader({
   );
 }
 
+function firstLines(text: string, maxLines: number): string {
+  const lines = text.split("\n");
+  if (lines.length <= maxLines) {
+    return text;
+  }
+  return `${lines.slice(0, maxLines).join("\n")}\n…`;
+}
+
+class SidebarErrorBoundary extends Component<
+  {
+    theme: PluginTheme;
+    children: ReactNode;
+  },
+  {
+    error: unknown;
+    errorMessage: string;
+    errorStack: string;
+    componentStack: string;
+  }
+> {
+  state = {
+    error: null as unknown,
+    errorMessage: "",
+    errorStack: "",
+    componentStack: "",
+  };
+
+  static getDerivedStateFromError(error: unknown) {
+    return {
+      error,
+      errorMessage:
+        error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    };
+  }
+
+  componentDidCatch(error: unknown, info: ErrorInfo) {
+    this.setState({
+      error,
+      errorMessage:
+        error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      errorStack: error instanceof Error && error.stack ? error.stack : "",
+      componentStack: info.componentStack ?? "",
+    });
+  }
+
+  private handleRetry = () => {
+    this.setState({
+      error: null,
+      errorMessage: "",
+      errorStack: "",
+      componentStack: "",
+    });
+  };
+
+  private handleCopy = () => {
+    const { errorMessage, componentStack, errorStack } = this.state;
+    const text = [errorMessage, componentStack, errorStack]
+      .filter((part) => part.length > 0)
+      .join("\n\n");
+    try {
+      void copyText(text).catch(() => {});
+    } catch {
+      // Clipboard access can fail on some platforms; keep the error UI usable.
+    }
+  };
+
+  render() {
+    if (!this.state.error) {
+      return this.props.children;
+    }
+
+    const { theme } = this.props;
+    return (
+      <NativeScrollView
+        style={[styles.errorBoundaryScroll, { backgroundColor: theme.colors.surface0 }]}
+        contentContainerStyle={styles.errorBoundaryContent}
+      >
+        <Text
+          selectable
+          style={[styles.errorBoundaryTitle, { color: theme.colors.foreground }]}
+        >
+          Section Sidebar render error
+        </Text>
+        <Text
+          selectable
+          style={[styles.errorBoundaryMessage, { color: theme.colors.statusDanger }]}
+        >
+          {this.state.errorMessage}
+        </Text>
+        {this.state.componentStack ? (
+          <>
+            <Text
+              style={[styles.errorBoundaryLabel, { color: theme.colors.foregroundMuted }]}
+            >
+              Component stack
+            </Text>
+            <Text
+              selectable
+              style={[styles.errorBoundaryStack, { color: theme.colors.foregroundMuted }]}
+            >
+              {firstLines(this.state.componentStack, 20)}
+            </Text>
+          </>
+        ) : null}
+        {this.state.errorStack ? (
+          <>
+            <Text
+              style={[styles.errorBoundaryLabel, { color: theme.colors.foregroundMuted }]}
+            >
+              Error stack
+            </Text>
+            <Text
+              selectable
+              style={[styles.errorBoundaryStack, { color: theme.colors.foregroundMuted }]}
+            >
+              {firstLines(this.state.errorStack, 20)}
+            </Text>
+          </>
+        ) : null}
+        <View style={styles.errorBoundaryButtons}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={this.handleCopy}
+            style={({ pressed }) => [
+              styles.errorBoundaryButton,
+              {
+                backgroundColor: pressed
+                  ? theme.colors.surface2
+                  : theme.colors.surface1,
+                borderColor: theme.colors.border,
+              },
+            ]}
+          >
+            <Text
+              style={[styles.errorBoundaryButtonText, { color: theme.colors.foreground }]}
+            >
+              Copy error
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            onPress={this.handleRetry}
+            style={({ pressed }) => [
+              styles.errorBoundaryButton,
+              {
+                backgroundColor: pressed
+                  ? theme.colors.surface2
+                  : theme.colors.surface1,
+                borderColor: theme.colors.border,
+              },
+            ]}
+          >
+            <Text
+              style={[styles.errorBoundaryButtonText, { color: theme.colors.foreground }]}
+            >
+              Retry
+            </Text>
+          </Pressable>
+        </View>
+      </NativeScrollView>
+    );
+  }
+}
+
 export function createSectionedSidebarView(openCategoriesSettings: () => void) {
-  return function SectionedSidebarView({
+  function SectionedSidebarViewInner({
     theme,
     layout,
     active,
@@ -2674,8 +3059,10 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
     const {
       collapsedSections,
       collapsedProjects,
+      collapsedParentWorkspaces,
       toggleSection,
       toggleProject,
+      toggleParentWorkspace,
       sortMode,
       setSortMode,
     } = useSidebarCollapseState();
@@ -2898,6 +3285,61 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
 
     const normalizedQuery = searchQuery.trim().toLowerCase();
     const onlineHostIds = useMemo(() => getOnlineHostIdSet(hosts), [hosts]);
+    const workspaceOriginGroups = useWorkspaces({
+      groupBy: (workspace) =>
+        JSON.stringify([
+          workspace.ref.key,
+          workspace.project?.key ?? null,
+          workspace.projectId ?? null,
+          workspace.projectDisplayName ?? null,
+          workspace.projectRootPath ?? null,
+          workspace.parentWorkspace?.key ?? null,
+        ]),
+    });
+    const workspaceOriginByKey = useMemo<Map<string, WorkspaceProjectOrigin>>(
+      () => {
+        const map = new Map<string, WorkspaceProjectOrigin>();
+        for (const group of workspaceOriginGroups) {
+          try {
+            const parsed: unknown = JSON.parse(group.key);
+            if (!Array.isArray(parsed) || parsed.length < 6) {
+              continue;
+            }
+            const [
+              workspaceKey,
+              projectRefKey,
+              projectId,
+              projectDisplayName,
+              projectRootPath,
+              parentWorkspaceKey,
+            ] = parsed;
+            if (typeof workspaceKey !== "string" || workspaceKey.length === 0) {
+              continue;
+            }
+            map.set(workspaceKey, {
+              workspaceKey,
+              projectRefKey:
+                typeof projectRefKey === "string" ? projectRefKey : null,
+              projectId: typeof projectId === "string" ? projectId : null,
+              projectDisplayName:
+                typeof projectDisplayName === "string"
+                  ? projectDisplayName
+                  : null,
+              projectRootPath:
+                typeof projectRootPath === "string" ? projectRootPath : null,
+              parentWorkspaceKey:
+                typeof parentWorkspaceKey === "string"
+                  ? parentWorkspaceKey
+                  : null,
+            });
+          } catch {
+            // Ignore malformed group keys.
+          }
+        }
+        return map;
+      },
+      [workspaceOriginGroups],
+    );
     const matchesActiveWorkspace = useCallback(
       (workspace: PluginWorkspaceSnapshot) => {
         if (!isActiveOrAttentionWorkspace(workspace)) {
@@ -2909,19 +3351,29 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
         if (!normalizedQuery) {
           return true;
         }
+        const effective = resolveEffectiveWorkspaceProject(
+          workspace,
+          workspaceOriginByKey,
+        );
         const hostName = hostLabelById.get(workspace.hostId) ?? "";
         const hay = [
           workspace.title ?? "",
           workspace.name,
           workspace.branch ?? "",
-          workspace.projectDisplayName,
+          effective.displayName,
           hostName,
         ]
           .join(" ")
           .toLowerCase();
         return hay.includes(normalizedQuery);
       },
-      [hostLabelById, hosts.length, normalizedQuery, onlineHostIds],
+      [
+        hostLabelById,
+        hosts.length,
+        normalizedQuery,
+        onlineHostIds,
+        workspaceOriginByKey,
+      ],
     );
 
     const compareWorkspaceForMode = useCallback(
@@ -2945,14 +3397,19 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
     const workspaceSortMetaGroups = useWorkspaces({
       hosts: activeHostFilter,
       where: (workspace) => !workspace.background,
-      groupBy: (workspace) =>
-        JSON.stringify([
-          workspace.project.key,
-          workspace.projectDisplayName,
+      groupBy: (workspace) => {
+        const effective = resolveEffectiveWorkspaceProject(
+          workspace,
+          workspaceOriginByKey,
+        );
+        return JSON.stringify([
+          effective.refKey,
+          effective.displayName,
           workspace.hostId,
           workspace.indicator,
           workspace.lastPromptAt ?? workspace.createdAt ?? "",
-        ]),
+        ]);
+      },
     });
 
     const projectSortMetaByKey = useMemo<Map<string, ProjectSortMeta>>(() => {
@@ -3063,7 +3520,8 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
     const agentGroupsByWorkspace = useAgents({
       hosts: activeHostFilter,
       where: (agent) => !agent.background,
-      groupBy: (agent) => agent.workspace.key,
+      groupBy: (agent) =>
+        agent.workspace?.key ?? agent.workspaceId ?? agent.id,
       orderBy: compareAgents,
     });
 
@@ -3075,6 +3533,251 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
       return map;
     }, [agentGroupsByWorkspace]);
 
+    const rootAgentWorkspaceGroups = useAgents({
+      hosts: activeHostFilter,
+      where: (agent) => !agent.background && agent.parentAgent === null,
+      groupBy: (agent) =>
+        agent.workspace?.key ?? agent.workspaceId ?? agent.id,
+    });
+    const subagentWorkspaceGroups = useAgents({
+      hosts: activeHostFilter,
+      where: (agent) => !agent.background && agent.parentAgent !== null,
+      groupBy: (agent) =>
+        agent.workspace?.key ?? agent.workspaceId ?? agent.id,
+    });
+    const rootAgentWorkspaceKeySet = useMemo(
+      () => new Set(rootAgentWorkspaceGroups.map((group) => group.key)),
+      [rootAgentWorkspaceGroups],
+    );
+    const subagentWorkspaceKeySet = useMemo(
+      () => new Set(subagentWorkspaceGroups.map((group) => group.key)),
+      [subagentWorkspaceGroups],
+    );
+
+    const visibleWorkspaceRefs = useWorkspaces({
+      hosts: activeHostFilter,
+      where: (workspace) => !workspace.background,
+      orderBy: compareWorkspaceForMode,
+    });
+
+    const workspaceNestMetaGroups = useWorkspaces({
+      hosts: activeHostFilter,
+      where: (workspace) => !workspace.background,
+      groupBy: (workspace) => {
+        const effective = resolveEffectiveWorkspaceProject(
+          workspace,
+          workspaceOriginByKey,
+        );
+        return JSON.stringify({
+          key: workspace.ref.key,
+          hostId: workspace.hostId,
+          parentWorkspaceKey: workspace.parentWorkspace?.key ?? null,
+          hasParentAgent: workspace.parentAgent != null,
+          isProjectless: !workspace.project && !workspace.projectId,
+          title: workspace.title ?? "",
+          name: workspace.name,
+          branch: workspace.branch ?? "",
+          displayName: effective.displayName,
+          indicator: workspace.indicator as string,
+        });
+      },
+    });
+
+    const workspaceNestMetaByKey = useMemo<Map<string, WorkspaceNestMeta>>(
+      () => {
+        const map = new Map<string, WorkspaceNestMeta>();
+        for (const group of workspaceNestMetaGroups) {
+          try {
+            const parsed: unknown = JSON.parse(group.key);
+            if (!parsed || typeof parsed !== "object") {
+              continue;
+            }
+            const value = parsed as Record<string, unknown>;
+            if (typeof value.key !== "string" || value.key.length === 0) {
+              continue;
+            }
+            map.set(value.key, {
+              key: value.key,
+              hostId: typeof value.hostId === "string" ? value.hostId : "",
+              parentWorkspaceKey:
+                typeof value.parentWorkspaceKey === "string"
+                  ? value.parentWorkspaceKey
+                  : null,
+              hasParentAgent: value.hasParentAgent === true,
+              isProjectless: value.isProjectless === true,
+              title: typeof value.title === "string" ? value.title : "",
+              name: typeof value.name === "string" ? value.name : "",
+              branch: typeof value.branch === "string" ? value.branch : "",
+              displayName:
+                typeof value.displayName === "string" ? value.displayName : "",
+              indicator:
+                typeof value.indicator === "string" ? value.indicator : "",
+            });
+          } catch {
+            // Ignore malformed group keys.
+          }
+        }
+        return map;
+      },
+      [workspaceNestMetaGroups],
+    );
+
+    const nestableWorkspaces = useMemo(
+      () =>
+        visibleWorkspaceRefs.map((ref) => {
+          const meta = workspaceNestMetaByKey.get(ref.key);
+          const isSubagentWorkspace =
+            meta !== undefined &&
+            (meta.hasParentAgent ||
+              (subagentWorkspaceKeySet.has(ref.key) &&
+                !rootAgentWorkspaceKeySet.has(ref.key)) ||
+              meta.isProjectless);
+          return {
+            key: ref.key,
+            parentWorkspaceKey:
+              meta?.parentWorkspaceKey ??
+              workspaceOriginByKey.get(ref.key)?.parentWorkspaceKey ??
+              null,
+            isSubagentWorkspace,
+          };
+        }),
+      [
+        visibleWorkspaceRefs,
+        workspaceNestMetaByKey,
+        workspaceOriginByKey,
+        rootAgentWorkspaceKeySet,
+        subagentWorkspaceKeySet,
+      ],
+    );
+
+    const nestedWorkspacePartition = useMemo(
+      () => partitionNestedWorkspaces(nestableWorkspaces),
+      [nestableWorkspaces],
+    );
+    const nestedChildKeys = nestedWorkspacePartition.nestedChildKeys;
+    const childKeysByParentKey =
+      nestedWorkspacePartition.childKeysByParentKey;
+
+    const matchingWorkspaceKeys = useMemo(() => {
+      const set = new Set<string>();
+      if (!normalizedQuery) {
+        return set;
+      }
+      for (const meta of workspaceNestMetaByKey.values()) {
+        const hostName = hostLabelById.get(meta.hostId) ?? "";
+        const hay = [
+          meta.title,
+          meta.name,
+          meta.branch,
+          meta.displayName,
+          hostName,
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (hay.includes(normalizedQuery)) {
+          set.add(meta.key);
+        }
+      }
+      return set;
+    }, [workspaceNestMetaByKey, normalizedQuery, hostLabelById]);
+
+    const workspaceSubtreeMatchKeySet = useMemo(() => {
+      const matched = new Set<string>();
+      if (!normalizedQuery) {
+        return matched;
+      }
+      const memo = new Map<string, boolean>();
+      const visit = (key: string, stack: Set<string>): boolean => {
+        if (memo.has(key)) {
+          return memo.get(key) ?? false;
+        }
+        if (stack.has(key)) {
+          return false;
+        }
+        stack.add(key);
+        let hasMatch = matchingWorkspaceKeys.has(key);
+        for (const childKey of childKeysByParentKey.get(key) ?? []) {
+          if (visit(childKey, stack)) {
+            hasMatch = true;
+          }
+        }
+        stack.delete(key);
+        memo.set(key, hasMatch);
+        if (hasMatch) {
+          matched.add(key);
+        }
+        return hasMatch;
+      };
+      for (const ref of visibleWorkspaceRefs) {
+        visit(ref.key, new Set());
+      }
+      return matched;
+    }, [
+      normalizedQuery,
+      matchingWorkspaceKeys,
+      childKeysByParentKey,
+      visibleWorkspaceRefs,
+    ]);
+
+    const childWorkspaceRefsByParentKey = useMemo(() => {
+      const refByKey = new Map(
+        visibleWorkspaceRefs.map((ref) => [ref.key, ref]),
+      );
+      const map = new Map<string, readonly WorkspaceRef[]>();
+      for (const [parentKey, childKeys] of childKeysByParentKey) {
+        const refs: WorkspaceRef[] = [];
+        for (const childKey of childKeys) {
+          if (
+            normalizedQuery &&
+            !workspaceSubtreeMatchKeySet.has(childKey)
+          ) {
+            continue;
+          }
+          const ref = refByKey.get(childKey);
+          if (ref) {
+            refs.push(ref);
+          }
+        }
+        if (refs.length > 0 || normalizedQuery.length === 0) {
+          map.set(parentKey, refs);
+        }
+      }
+      return map;
+    }, [
+      visibleWorkspaceRefs,
+      childKeysByParentKey,
+      normalizedQuery,
+      workspaceSubtreeMatchKeySet,
+    ]);
+
+    const runningChildCountByParentKey = useMemo(() => {
+      const counts = new Map<string, number>();
+      const memo = new Map<string, number>();
+      const countDescendants = (key: string, stack: Set<string>): number => {
+        if (memo.has(key)) {
+          return memo.get(key) ?? 0;
+        }
+        if (stack.has(key)) {
+          return 0;
+        }
+        stack.add(key);
+        let total = 0;
+        for (const childKey of childKeysByParentKey.get(key) ?? []) {
+          if (workspaceNestMetaByKey.get(childKey)?.indicator === "running") {
+            total += 1;
+          }
+          total += countDescendants(childKey, stack);
+        }
+        stack.delete(key);
+        memo.set(key, total);
+        return total;
+      };
+      for (const parentKey of childKeysByParentKey.keys()) {
+        counts.set(parentKey, countDescendants(parentKey, new Set()));
+      }
+      return counts;
+    }, [childKeysByParentKey, workspaceNestMetaByKey]);
+
     // All non-background workspaces across selected host(s), grouped by project key.
     const workspaceGroupsByProject = useWorkspaces({
       hosts: activeHostFilter,
@@ -3082,22 +3785,16 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
         if (workspace.background) {
           return false;
         }
+        if (nestedChildKeys.has(workspace.ref.key)) {
+          return false;
+        }
         if (!normalizedQuery) {
           return true;
         }
-        const hostName = hostLabelById.get(workspace.hostId) ?? "";
-        const hay = [
-          workspace.title ?? "",
-          workspace.name,
-          workspace.branch ?? "",
-          workspace.projectDisplayName,
-          hostName,
-        ]
-          .join(" ")
-          .toLowerCase();
-        return hay.includes(normalizedQuery);
+        return workspaceSubtreeMatchKeySet.has(workspace.ref.key);
       },
-      groupBy: (workspace) => workspace.project.key,
+      groupBy: (workspace) =>
+        resolveEffectiveWorkspaceProject(workspace, workspaceOriginByKey).refKey,
       orderBy: compareWorkspaceForMode,
     });
 
@@ -3111,19 +3808,23 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
 
     const visibleWorkspaceKeySet = useMemo(() => {
       const set = new Set<string>();
-      for (const group of workspaceGroupsByProject) {
-        for (const wsRef of group.items) {
-          set.add(wsRef.key);
-        }
+      for (const ref of visibleWorkspaceRefs) {
+        set.add(ref.key);
+      }
+      for (const key of nestedChildKeys) {
+        set.add(key);
       }
       return set;
-    }, [workspaceGroupsByProject]);
+    }, [visibleWorkspaceRefs, nestedChildKeys]);
 
     // Any agent whose workspace isn't in the visible workspace list (e.g. standalone remote sessions).
     const orphanAgents = useAgents({
       hosts: activeHostFilter,
       where: (agent) =>
-        !agent.background && !visibleWorkspaceKeySet.has(agent.workspace.key),
+        !agent.background &&
+        !visibleWorkspaceKeySet.has(
+          agent.workspace?.key ?? agent.workspaceId ?? agent.id,
+        ),
       orderBy: (a, b) => compareAgentsByMode(a, b, sortMode),
     });
 
@@ -3145,7 +3846,9 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
       where: (agent) =>
         isActiveOrAttentionAgent(agent) &&
         isHostOnline(agent.hostId, onlineHostIds, hosts.length) &&
-        !visibleWorkspaceKeySet.has(agent.workspace.key),
+        !visibleWorkspaceKeySet.has(
+          agent.workspace?.key ?? agent.workspaceId ?? agent.id,
+        ),
       groupBy: (agent) => classifyActiveAgentStatus(agent),
       orderBy: compareAgents,
     });
@@ -3246,11 +3949,15 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
         return indicator !== "done" && indicator !== "waiting";
       },
       groupBy: (workspace) => {
+        const effective = resolveEffectiveWorkspaceProject(
+          workspace,
+          workspaceOriginByKey,
+        );
         const resolved = resolveProjectSection(
           {
-            refKey: workspace.project.key,
-            id: workspace.projectId,
-            rootPath: workspace.projectRootPath,
+            refKey: effective.refKey,
+            id: effective.id,
+            rootPath: effective.rootPath,
           },
           category.values,
         );
@@ -3272,7 +3979,8 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
         !workspace.background &&
         isHostOnline(workspace.hostId, onlineHostIds, hosts.length) &&
         workspace.indicator === "running",
-      groupBy: (workspace) => workspace.project.key,
+      groupBy: (workspace) =>
+        resolveEffectiveWorkspaceProject(workspace, workspaceOriginByKey).refKey,
     });
 
     const runningCountByProjectKey = useMemo(() => {
@@ -3335,13 +4043,21 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
     const fallbackGroupsBySection = useWorkspaces({
       hosts: activeHostFilter,
       where: (workspace) =>
-        !workspace.background && !knownProjectKeys.has(workspace.project.key),
+        !workspace.background &&
+        !nestedChildKeys.has(workspace.ref.key) &&
+        !knownProjectKeys.has(
+          resolveEffectiveWorkspaceProject(workspace, workspaceOriginByKey).refKey,
+        ),
       groupBy: (workspace) => {
+        const effective = resolveEffectiveWorkspaceProject(
+          workspace,
+          workspaceOriginByKey,
+        );
         const resolved = resolveProjectSection(
           {
-            refKey: workspace.project.key,
-            id: workspace.projectId,
-            rootPath: workspace.projectRootPath,
+            refKey: effective.refKey,
+            id: effective.id,
+            rootPath: effective.rootPath,
           },
           category.values,
         );
@@ -3637,7 +4353,17 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
         }
       : undefined;
     const onOpenWorkspaceInSplit: OpenWorkspaceInSplit | undefined = openInSplit
-      ? (workspace, agent) => openInSplit(agent, workspace.title ?? undefined, workspace.projectDisplayName)
+      ? (workspace, agent) => {
+          const effective = resolveEffectiveWorkspaceProject(
+            workspace,
+            workspaceOriginByKey,
+          );
+          return openInSplit(
+            agent,
+            workspace.title ?? undefined,
+            effective.displayName || undefined,
+          );
+        }
       : undefined;
     const onOpenAgentInSplit = openInSplit
       ? (agent: PluginAgentSnapshot) => openInSplit(agent.ref, agent.title ?? undefined)
@@ -3661,6 +4387,10 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
         ? "AlertCircle"
         : "Activity";
     const activeSortLabel = getSortModeLabel(sortMode, t);
+    const assignModalIsNoProject =
+      assignModalProject !== null &&
+      (isNoProjectRefKey(assignModalProject.ref.key) ||
+        isNoProjectRefKey(assignModalProject.ref.id));
     const sortTriggerLabel =
       sortMode === "custom"
         ? t("sidebar.sortLabel")
@@ -3814,29 +4544,51 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                 nestedScrollEnabled
                 keyboardShouldPersistTaps="handled"
               >
-                  {filteredActiveWorkspaceRefs.map((workspaceRef) => (
-                    <ActiveWorkspaceRow
-                      key={workspaceRef.key}
-                      workspaceRef={workspaceRef}
-                      primaryAgentRef={
-                        agentsByWorkspaceKey.get(workspaceRef.key)?.[0] ?? null
-                      }
-                      theme={theme}
-                      compact={layout.compact}
-                      isActive={activeWorkspaceKey === workspaceRef.key}
-                      hostLabel={
-                        showRemoteBadges &&
-                        primaryHostId &&
-                        workspaceRef.hostId !== primaryHostId
-                          ? hostLabelById.get(workspaceRef.hostId) ??
-                            workspaceRef.hostId
-                          : null
-                      }
-                      onPress={handleOpenWorkspace}
-                      onEdit={setEditingWorkspace}
-                      onOpenInSplit={onOpenWorkspaceInSplit}
-                    />
-                  ))}
+                  {filteredActiveWorkspaceRefs.map((workspaceRef) => {
+                    const origin = workspaceOriginByKey.get(workspaceRef.key);
+                    const effectiveProject = resolveEffectiveWorkspaceProject(
+                      {
+                        hostId: workspaceRef.hostId,
+                        ref: { key: workspaceRef.key },
+                        project: origin?.projectRefKey
+                          ? { key: origin.projectRefKey }
+                          : null,
+                        projectId: origin?.projectId ?? null,
+                        projectDisplayName: origin?.projectDisplayName ?? null,
+                        projectRootPath: origin?.projectRootPath ?? null,
+                        parentWorkspace: origin?.parentWorkspaceKey
+                          ? { key: origin.parentWorkspaceKey }
+                          : null,
+                      },
+                      workspaceOriginByKey,
+                    );
+                    return (
+                      <ActiveWorkspaceRow
+                        key={workspaceRef.key}
+                        workspaceRef={workspaceRef}
+                        primaryAgentRef={
+                          agentsByWorkspaceKey.get(workspaceRef.key)?.[0] ?? null
+                        }
+                        theme={theme}
+                        compact={layout.compact}
+                        isActive={activeWorkspaceKey === workspaceRef.key}
+                        hostLabel={
+                          showRemoteBadges &&
+                          primaryHostId &&
+                          workspaceRef.hostId !== primaryHostId
+                            ? hostLabelById.get(workspaceRef.hostId) ??
+                              workspaceRef.hostId
+                            : null
+                        }
+                        fallbackProjectName={
+                          effectiveProject.displayName || null
+                        }
+                        onPress={handleOpenWorkspace}
+                        onEdit={setEditingWorkspace}
+                        onOpenInSplit={onOpenWorkspaceInSplit}
+                      />
+                    );
+                  })}
                   {filteredActiveOrphanAgentRefs.map((agentRef) => (
                     <StandaloneAgentRow
                       key={agentRef.key}
@@ -3914,6 +4666,11 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                           }
                           savedWorkspaceOrder={getSavedWorkspaceOrder(projectRef.key)}
                           agentsByWorkspaceKey={agentsByWorkspaceKey}
+                          childWorkspaceRefsByParentKey={childWorkspaceRefsByParentKey}
+                          runningChildCountByParentKey={runningChildCountByParentKey}
+                          collapsedParentWorkspaces={collapsedParentWorkspaces}
+                          onToggleParentWorkspace={toggleParentWorkspace}
+                          searchActive={normalizedQuery.length > 0}
                           settings={category.values}
                           theme={theme}
                           compact={layout.compact}
@@ -3952,6 +4709,11 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                           workspaceRefs={workspacesByProjectKey.get(projectKey) ?? []}
                           savedWorkspaceOrder={getSavedWorkspaceOrder(projectKey)}
                           agentsByWorkspaceKey={agentsByWorkspaceKey}
+                          childWorkspaceRefsByParentKey={childWorkspaceRefsByParentKey}
+                          runningChildCountByParentKey={runningChildCountByParentKey}
+                          collapsedParentWorkspaces={collapsedParentWorkspaces}
+                          onToggleParentWorkspace={toggleParentWorkspace}
+                          searchActive={normalizedQuery.length > 0}
                           settings={category.values}
                           theme={theme}
                           compact={layout.compact}
@@ -4038,6 +4800,11 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                       }
                       savedWorkspaceOrder={getSavedWorkspaceOrder(projectRef.key)}
                       agentsByWorkspaceKey={agentsByWorkspaceKey}
+                      childWorkspaceRefsByParentKey={childWorkspaceRefsByParentKey}
+                      runningChildCountByParentKey={runningChildCountByParentKey}
+                      collapsedParentWorkspaces={collapsedParentWorkspaces}
+                      onToggleParentWorkspace={toggleParentWorkspace}
+                      searchActive={normalizedQuery.length > 0}
                       settings={category.values}
                       theme={theme}
                       compact={layout.compact}
@@ -4076,6 +4843,11 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                       workspaceRefs={workspacesByProjectKey.get(projectKey) ?? []}
                       savedWorkspaceOrder={getSavedWorkspaceOrder(projectKey)}
                       agentsByWorkspaceKey={agentsByWorkspaceKey}
+                      childWorkspaceRefsByParentKey={childWorkspaceRefsByParentKey}
+                      runningChildCountByParentKey={runningChildCountByParentKey}
+                      collapsedParentWorkspaces={collapsedParentWorkspaces}
+                      onToggleParentWorkspace={toggleParentWorkspace}
+                      searchActive={normalizedQuery.length > 0}
                       settings={category.values}
                       theme={theme}
                       compact={layout.compact}
@@ -4581,7 +5353,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
             setSectionModalOpen(true);
           }}
           onRequestRename={
-            assignModalProject
+            assignModalProject && !assignModalIsNoProject
               ? () => {
                   const target = assignModalProject;
                   setAssignModalProject(null);
@@ -4599,7 +5371,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
               : undefined
           }
           onDeleteProject={
-            assignModalProject
+            assignModalProject && !assignModalIsNoProject
               ? async () => {
                   const target = assignModalProject;
                   setDeletingProject(true);
@@ -4809,10 +5581,58 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
         </View>
       </ProjectIconsProvider>
     );
+  }
+
+  return function SectionedSidebarView(props: PluginSidebarViewProps) {
+    return (
+      <SidebarErrorBoundary theme={props.theme}>
+        <SectionedSidebarViewInner {...props} />
+      </SidebarErrorBoundary>
+    );
   };
 }
 
 const styles = StyleSheet.create({
+  errorBoundaryScroll: {
+    flex: 1,
+  },
+  errorBoundaryContent: {
+    padding: 16,
+    gap: 8,
+  },
+  errorBoundaryTitle: {
+    fontSize: 16,
+    fontWeight: "700",
+  },
+  errorBoundaryMessage: {
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  errorBoundaryLabel: {
+    fontSize: 11,
+    fontWeight: "700",
+    marginTop: 4,
+  },
+  errorBoundaryStack: {
+    fontSize: 10,
+    fontFamily: Platform.select({ ios: "Menlo", android: "monospace", default: "monospace" }),
+    lineHeight: 14,
+  },
+  errorBoundaryButtons: {
+    flexDirection: "row",
+    gap: 8,
+    marginTop: 8,
+  },
+  errorBoundaryButton: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  errorBoundaryButtonText: {
+    fontSize: 12,
+    fontWeight: "600",
+  },
   noSelect: {
     userSelect: "none",
   },
@@ -5236,6 +6056,52 @@ const styles = StyleSheet.create({
     paddingVertical: 3.5,
     borderRadius: 6,
     position: "relative",
+  },
+  workspaceRowOuterNested: {
+    paddingVertical: 2.5,
+    paddingLeft: 4,
+  },
+  nestedWorkspaceList: {
+    marginLeft: 18,
+    paddingLeft: 9,
+    borderLeftWidth: 1,
+    gap: 2,
+    marginTop: 2,
+    marginBottom: 2,
+  },
+  nestedWorkspaceListDeep: {
+    marginLeft: 8,
+    paddingLeft: 7,
+  },
+  nestedChildMarker: {
+    width: 10,
+    height: 10,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  subagentToggle: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+    borderRadius: 4,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexShrink: 0,
+  },
+  subagentToggleIcon: {
+    width: 10,
+    height: 10,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  subagentToggleCount: {
+    fontSize: 9.5,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+    flexShrink: 0,
   },
   dropIndicatorTop: {
     position: "absolute",

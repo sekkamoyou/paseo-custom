@@ -19,6 +19,7 @@ import { getOnlineHostIdSet, isHostOnline } from "../shared/active-sessions";
 import {
   type ProjectCustomIcon,
   getSectionColorHex,
+  isNoProjectRefKey,
 } from "../shared/categories";
 import { projectIconRpc, projectIconsBatchRpc } from "../shared/rpc";
 
@@ -224,17 +225,23 @@ export function ProjectIcon({
     onlineHostIds,
     hosts.length,
   );
+  const displayName = project.displayName ?? "";
+  const rootPath = project.rootPath ?? "";
+  const projectId = project.ref.id ?? "";
+  const isNoProject = isNoProjectRefKey(projectId);
+  const isStandaloneProject = !rootPath || isNoProject;
   const usesCustomGraphic =
     customIcon?.kind === "preset" || customIcon?.kind === "emoji";
 
-  const providerEntry = context?.icons[project.ref.id];
-  const trackedByProvider = context?.projectIds.has(project.ref.id) ?? false;
-  const shouldFallbackToIndividual = !usesCustomGraphic
-    ? context === null
-      ? true
-      : providerEntry === undefined &&
-        (!trackedByProvider || context.settled)
-    : false;
+  const providerEntry = context?.icons[projectId];
+  const trackedByProvider = context?.projectIds.has(projectId) ?? false;
+  const shouldFallbackToIndividual =
+    isStandaloneProject || usesCustomGraphic
+      ? false
+      : context === null
+        ? true
+        : providerEntry === undefined &&
+          (!trackedByProvider || context.settled);
 
   const customImageRevision =
     customIcon?.kind === "image" ? customIcon.revision : "";
@@ -244,15 +251,15 @@ export function ProjectIcon({
       "section-sidebar",
       "project-icon",
       project.hostId,
-      project.ref.id,
-      project.rootPath,
+      projectId,
+      rootPath,
       project.iconRevision ?? "",
       customImageRevision,
     ],
     queryFn: () =>
       fetchProjectIcon({
-        projectId: project.ref.id,
-        rootPath: project.rootPath,
+        projectId,
+        rootPath,
         hostId: project.hostId,
       }),
     enabled: shouldFallbackToIndividual && hostOnline,
@@ -351,6 +358,23 @@ export function ProjectIcon({
     );
   }
 
+  if (isNoProject && !customIcon) {
+    return (
+      <View
+        style={[
+          styles.noProjectWrap,
+          { width: size, height: size, borderRadius },
+        ]}
+      >
+        <Icon
+          name="Folder"
+          size={Math.max(11, Math.round(size * 0.64))}
+          color="#94a3b8"
+        />
+      </View>
+    );
+  }
+
   if (svg) {
     return (
       <View style={[styles.iconWrap, { width: size, height: size }]}>
@@ -369,21 +393,21 @@ export function ProjectIcon({
     );
   }
 
-  if (HAS_NATIVE_PROJECT_ICON) {
+  if (HAS_NATIVE_PROJECT_ICON && !isStandaloneProject) {
     return (
       <View style={[styles.iconWrap, { width: size, height: size }]}>
         <PaseoProjectIcon
           project={project.ref}
           size={size}
-          displayName={project.displayName}
+          displayName={displayName}
         />
       </View>
     );
   }
 
   const color =
-    AVATAR_PALETTE[hashString(project.displayName || project.ref.id) % AVATAR_PALETTE.length];
-  const initial = getInitial(project.displayName);
+    AVATAR_PALETTE[hashString(displayName || projectId) % AVATAR_PALETTE.length];
+  const initial = getInitial(displayName);
 
   return (
     <View
@@ -425,6 +449,14 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
+  },
+  noProjectWrap: {
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+    backgroundColor: "rgba(148, 163, 184, 0.16)",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "rgba(148, 163, 184, 0.35)",
   },
   avatar: {
     borderWidth: StyleSheet.hairlineWidth,

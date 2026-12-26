@@ -141,6 +141,7 @@ export const categorySettings = defineSettings({
 export const SidebarUiSettingsSchema = z.object({
   collapsedSectionIds: z.array(z.string()).default([]),
   collapsedProjectKeys: z.array(z.string()).default([]),
+  collapsedParentWorkspaceKeys: z.array(z.string()).default([]),
   sortMode: SidebarSortModeSchema.default("custom"),
 });
 
@@ -206,12 +207,201 @@ export function extractFirstGraphemeOrEmoji(raw: string): string {
   return capped || first.slice(0, 16);
 }
 
-export function normalizePathForMatch(rawPath: string): string {
+export function normalizePathForMatch(rawPath: string | null | undefined): string {
+  if (typeof rawPath !== "string") {
+    return "";
+  }
   const unified = rawPath.trim().replace(/\\/g, "/");
   if (unified === "/" || unified === "~") {
     return unified;
   }
   return unified.replace(/\/+$/, "");
+}
+
+export const NO_PROJECT_KEY_PREFIX = "__no_project__:";
+
+export function isNoProjectRefKey(key: string): boolean {
+  return typeof key === "string" && key.startsWith(NO_PROJECT_KEY_PREFIX);
+}
+
+export interface WorkspaceProjectRefKeyInput {
+  readonly project?: { readonly key?: string | null } | null;
+  readonly projectId?: string | null;
+  readonly hostId?: string | null;
+  readonly projectRootPath?: string | null;
+  readonly directory?: string | null;
+  readonly id?: string | null;
+}
+
+export function getWorkspaceProjectRefKey(
+  workspace: WorkspaceProjectRefKeyInput,
+): string {
+  if (workspace.project?.key) {
+    return workspace.project.key;
+  }
+  if (workspace.projectId) {
+    return JSON.stringify([workspace.hostId ?? "", workspace.projectId]);
+  }
+  return `${NO_PROJECT_KEY_PREFIX}${workspace.hostId ?? ""}`;
+}
+
+export interface WorkspaceProjectOrigin {
+  readonly workspaceKey: string;
+  readonly projectRefKey: string | null;
+  readonly projectId: string | null;
+  readonly projectDisplayName: string | null;
+  readonly projectRootPath: string | null;
+  readonly parentWorkspaceKey: string | null;
+}
+
+export interface EffectiveWorkspaceProject {
+  readonly refKey: string;
+  readonly id: string;
+  readonly displayName: string;
+  readonly rootPath: string;
+  readonly inherited: boolean;
+}
+
+export interface WorkspaceProjectResolutionInput {
+  readonly hostId?: string | null;
+  readonly ref?: { readonly key?: string | null } | null;
+  readonly project?: { readonly key?: string | null } | null;
+  readonly projectId?: string | null;
+  readonly projectDisplayName?: string | null;
+  readonly projectRootPath?: string | null;
+  readonly parentWorkspace?: { readonly key?: string | null } | null;
+}
+
+export interface NestableWorkspaceInput {
+  readonly key: string;
+  readonly parentWorkspaceKey: string | null;
+  readonly isSubagentWorkspace: boolean;
+}
+
+export interface NestedWorkspacePartition {
+  /** Keys of workspaces that should be rendered nested under a parent workspace (excluded from top-level project lists). */
+  readonly nestedChildKeys: ReadonlySet<string>;
+  /** Parent workspace key -> ordered child workspace keys (preserving input order). */
+  readonly childKeysByParentKey: ReadonlyMap<string, readonly string[]>;
+}
+
+export function partitionNestedWorkspaces(
+  workspaces: readonly NestableWorkspaceInput[],
+): NestedWorkspacePartition {
+  const byKey = new Map<string, NestableWorkspaceInput>();
+  for (const workspace of workspaces) {
+    byKey.set(workspace.key, workspace);
+  }
+  const visibleKeySet = new Set(byKey.keys());
+  const nestedChildKeys = new Set<string>();
+  const childKeysByParentKey = new Map<string, string[]>();
+
+  for (const workspace of workspaces) {
+    if (!workspace.isSubagentWorkspace) {
+      continue;
+    }
+    const parentKey = workspace.parentWorkspaceKey;
+    if (
+      parentKey === null ||
+      parentKey === workspace.key ||
+      !visibleKeySet.has(parentKey)
+    ) {
+      continue;
+    }
+
+    const visited = new Set<string>([workspace.key]);
+    let cursor: string | null = parentKey;
+    let hasCycle = false;
+    while (cursor !== null) {
+      if (visited.has(cursor)) {
+        hasCycle = true;
+        break;
+      }
+      visited.add(cursor);
+      cursor = byKey.get(cursor)?.parentWorkspaceKey ?? null;
+    }
+    if (hasCycle) {
+      continue;
+    }
+
+    nestedChildKeys.add(workspace.key);
+    const siblings = childKeysByParentKey.get(parentKey);
+    if (siblings) {
+      siblings.push(workspace.key);
+    } else {
+      childKeysByParentKey.set(parentKey, [workspace.key]);
+    }
+  }
+
+  return { nestedChildKeys, childKeysByParentKey };
+}
+
+export function resolveEffectiveWorkspaceProject(
+  workspace: WorkspaceProjectResolutionInput,
+  originByWorkspaceKey?: ReadonlyMap<string, WorkspaceProjectOrigin>,
+): EffectiveWorkspaceProject {
+  if (workspace.project?.key) {
+    return {
+      refKey: workspace.project.key,
+      id: workspace.projectId ?? "",
+      displayName: workspace.projectDisplayName ?? "",
+      rootPath: workspace.projectRootPath ?? "",
+      inherited: false,
+    };
+  }
+  if (workspace.projectId) {
+    return {
+      refKey: JSON.stringify([workspace.hostId ?? "", workspace.projectId]),
+      id: workspace.projectId,
+      displayName: workspace.projectDisplayName ?? "",
+      rootPath: workspace.projectRootPath ?? "",
+      inherited: false,
+    };
+  }
+
+  const visited = new Set<string>([workspace.ref?.key ?? ""]);
+  let parentKey = workspace.parentWorkspace?.key ?? null;
+  for (
+    let depth = 0;
+    parentKey && originByWorkspaceKey && depth < 16;
+    depth += 1
+  ) {
+    if (visited.has(parentKey)) {
+      break;
+    }
+    visited.add(parentKey);
+    const origin = originByWorkspaceKey.get(parentKey);
+    if (!origin) {
+      break;
+    }
+    if (origin.projectRefKey) {
+      return {
+        refKey: origin.projectRefKey,
+        id: origin.projectId ?? "",
+        displayName: origin.projectDisplayName ?? "",
+        rootPath: origin.projectRootPath ?? "",
+        inherited: true,
+      };
+    }
+    if (origin.projectId) {
+      return {
+        refKey: JSON.stringify([workspace.hostId ?? "", origin.projectId]),
+        id: origin.projectId,
+        displayName: origin.projectDisplayName ?? "",
+        rootPath: origin.projectRootPath ?? "",
+        inherited: true,
+      };
+    }
+    parentKey = origin.parentWorkspaceKey;
+  }
+
+  return {
+    refKey: `${NO_PROJECT_KEY_PREFIX}${workspace.hostId ?? ""}`,
+    id: "",
+    displayName: "",
+    rootPath: "",
+    inherited: false,
+  };
 }
 
 /**
@@ -259,14 +449,18 @@ export interface ProjectSectionResolution {
 }
 
 export function resolveProjectSection(
-  project: { refKey: string; id: string; rootPath: string },
+  project: {
+    refKey: string;
+    id?: string | null;
+    rootPath?: string | null;
+  },
   settings: CategorySettingsValues,
 ): ProjectSectionResolution {
   const validSectionIds = new Set(settings.sections.map((section) => section.id));
 
   const manualValue =
     settings.projectAssignments[project.refKey] ??
-    settings.projectAssignments[project.id];
+    (project.id ? settings.projectAssignments[project.id] : undefined);
 
   if (manualValue === EXPLICIT_UNASSIGNED) {
     return { sectionId: null, source: "manual" };
@@ -276,7 +470,11 @@ export function resolveProjectSection(
     return { sectionId: manualValue, source: "manual" };
   }
 
-  if (settings.autoCategorizeEnabled && settings.autoRules.length > 0) {
+  if (
+    project.rootPath &&
+    settings.autoCategorizeEnabled &&
+    settings.autoRules.length > 0
+  ) {
     let bestRule: AutoRule | null = null;
     let bestLength = -1;
 

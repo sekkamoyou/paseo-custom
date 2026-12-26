@@ -4,6 +4,7 @@ import {
   DEFAULT_CATEGORY_SETTINGS,
   EXPLICIT_UNASSIGNED,
   ProjectCustomIconSchema,
+  type WorkspaceProjectOrigin,
   applySavedOrder,
   applySavedWorkspaceOrder,
   createUniqueId,
@@ -11,9 +12,13 @@ import {
   extractFirstGraphemeOrEmoji,
   extractParentDirectory,
   formatShortPath,
+  getWorkspaceProjectRefKey,
   insertKeyRelative,
+  isNoProjectRefKey,
   matchesPathPrefix,
+  partitionNestedWorkspaces,
   reorderKeys,
+  resolveEffectiveWorkspaceProject,
   resolveProjectCustomIcon,
   resolveProjectSection,
 } from "../shared/categories";
@@ -100,6 +105,368 @@ describe("resolveProjectSection", () => {
       sectionId: null,
       source: "manual",
     });
+  });
+
+  test("supports nullable id and rootPath without cross-matching", () => {
+    const settings = {
+      ...DEFAULT_CATEGORY_SETTINGS,
+      autoCategorizeEnabled: true,
+      autoRules: [{ id: "r1", pathPrefix: "~", sectionId: "work" }],
+      projectAssignments: { "null": "work", p1: "personal" },
+    };
+    expect(
+      resolveProjectSection(
+        { refKey: "__no_project__:srv_1", id: null, rootPath: null },
+        settings,
+      ),
+    ).toEqual({ sectionId: null, source: "none" });
+    expect(
+      resolveProjectSection({ refKey: "other", id: "p1", rootPath: null }, settings),
+    ).toEqual({ sectionId: "personal", source: "manual" });
+  });
+});
+
+describe("getWorkspaceProjectRefKey", () => {
+  test("uses project.key for regular workspaces", () => {
+    expect(
+      getWorkspaceProjectRefKey({
+        project: { key: "srv_1:prj_1" },
+        projectId: "prj_1",
+        hostId: "srv_1",
+        projectRootPath: "/Users/alice/Git/app",
+      }),
+    ).toBe("srv_1:prj_1");
+  });
+
+  test("falls back to hostId/projectId when project is missing", () => {
+    expect(
+      getWorkspaceProjectRefKey({
+        project: null,
+        projectId: "prj_2",
+        hostId: "srv_1",
+        projectRootPath: null,
+      }),
+    ).toBe(JSON.stringify(["srv_1", "prj_2"]));
+  });
+
+  test("groups all projectless managed workspaces on the same host into one key", () => {
+    const first = getWorkspaceProjectRefKey({
+      project: null,
+      projectId: null,
+      hostId: "srv_1",
+      projectRootPath: null,
+      directory: "/Users/alice/.paseo/workspaces/wks_1",
+      id: "ws_1",
+    });
+    const second = getWorkspaceProjectRefKey({
+      project: null,
+      projectId: null,
+      hostId: "srv_1",
+      projectRootPath: null,
+      directory: "/Users/alice/.paseo/workspaces/wks_2",
+      id: "ws_2",
+    });
+    expect(first).toBe("__no_project__:srv_1");
+    expect(second).toBe(first);
+  });
+
+  test("keeps projectless groups distinct across hosts", () => {
+    expect(
+      getWorkspaceProjectRefKey({
+        project: null,
+        projectId: null,
+        hostId: "srv_1",
+        projectRootPath: null,
+        directory: "/tmp/a",
+        id: "ws_1",
+      }),
+    ).toBe("__no_project__:srv_1");
+    expect(
+      getWorkspaceProjectRefKey({
+        project: null,
+        projectId: null,
+        hostId: "srv_2",
+        projectRootPath: null,
+        directory: "/tmp/a",
+        id: "ws_2",
+      }),
+    ).toBe("__no_project__:srv_2");
+  });
+
+  test("detects no-project ref keys", () => {
+    expect(isNoProjectRefKey("__no_project__:srv_1")).toBe(true);
+    expect(isNoProjectRefKey("srv_1:prj_1")).toBe(false);
+    expect(isNoProjectRefKey("")).toBe(false);
+  });
+});
+
+describe("resolveEffectiveWorkspaceProject", () => {
+  const origin = (
+    workspaceKey: string,
+    overrides: Partial<WorkspaceProjectOrigin> = {},
+  ): WorkspaceProjectOrigin => ({
+    workspaceKey,
+    projectRefKey: null,
+    projectId: null,
+    projectDisplayName: null,
+    projectRootPath: null,
+    parentWorkspaceKey: null,
+    ...overrides,
+  });
+
+  test("returns direct project details for project workspaces", () => {
+    expect(
+      resolveEffectiveWorkspaceProject({
+        hostId: "srv_1",
+        ref: { key: "wks_parent" },
+        project: { key: "srv_1:prj_alpha" },
+        projectId: "prj_alpha",
+        projectDisplayName: "alpha",
+        projectRootPath: "/Users/alice/alpha",
+      }),
+    ).toEqual({
+      refKey: "srv_1:prj_alpha",
+      id: "prj_alpha",
+      displayName: "alpha",
+      rootPath: "/Users/alice/alpha",
+      inherited: false,
+    });
+  });
+
+  test("inherits the parent workspace project for managed child workspaces", () => {
+    const origins = new Map<string, WorkspaceProjectOrigin>([
+      [
+        "wks_parent",
+        origin("wks_parent", {
+          projectRefKey: "srv_1:prj_alpha",
+          projectId: "prj_alpha",
+          projectDisplayName: "alpha",
+          projectRootPath: "/Users/alice/alpha",
+        }),
+      ],
+    ]);
+    expect(
+      resolveEffectiveWorkspaceProject(
+        {
+          hostId: "srv_1",
+          ref: { key: "wks_child" },
+          project: null,
+          projectId: null,
+          parentWorkspace: { key: "wks_parent" },
+        },
+        origins,
+      ),
+    ).toEqual({
+      refKey: "srv_1:prj_alpha",
+      id: "prj_alpha",
+      displayName: "alpha",
+      rootPath: "/Users/alice/alpha",
+      inherited: true,
+    });
+  });
+
+  test("inherits through multiple ancestor hops", () => {
+    const origins = new Map<string, WorkspaceProjectOrigin>([
+      [
+        "wks_parent",
+        origin("wks_parent", {
+          projectRefKey: "srv_1:prj_alpha",
+          projectId: "prj_alpha",
+          projectDisplayName: "alpha",
+          projectRootPath: "/Users/alice/alpha",
+        }),
+      ],
+      [
+        "wks_child",
+        origin("wks_child", { parentWorkspaceKey: "wks_parent" }),
+      ],
+    ]);
+    expect(
+      resolveEffectiveWorkspaceProject(
+        {
+          hostId: "srv_1",
+          ref: { key: "wks_grandchild" },
+          project: null,
+          projectId: null,
+          parentWorkspace: { key: "wks_child" },
+        },
+        origins,
+      ),
+    ).toEqual({
+      refKey: "srv_1:prj_alpha",
+      id: "prj_alpha",
+      displayName: "alpha",
+      rootPath: "/Users/alice/alpha",
+      inherited: true,
+    });
+  });
+
+  test("terminates on workspace cycles and falls back to no-project", () => {
+    const origins = new Map<string, WorkspaceProjectOrigin>([
+      ["wks_a", origin("wks_a", { parentWorkspaceKey: "wks_b" })],
+      ["wks_b", origin("wks_b", { parentWorkspaceKey: "wks_a" })],
+    ]);
+    expect(
+      resolveEffectiveWorkspaceProject(
+        {
+          hostId: "srv_1",
+          ref: { key: "wks_a" },
+          project: null,
+          projectId: null,
+          parentWorkspace: { key: "wks_b" },
+        },
+        origins,
+      ),
+    ).toEqual({
+      refKey: "__no_project__:srv_1",
+      id: "",
+      displayName: "",
+      rootPath: "",
+      inherited: false,
+    });
+  });
+
+  test("falls back to no-project for root-level projectless workspaces", () => {
+    expect(
+      resolveEffectiveWorkspaceProject({
+        hostId: "srv_1",
+        ref: { key: "wks_root" },
+        project: null,
+        projectId: null,
+        parentWorkspace: null,
+      }),
+    ).toEqual({
+      refKey: "__no_project__:srv_1",
+      id: "",
+      displayName: "",
+      rootPath: "",
+      inherited: false,
+    });
+  });
+});
+
+describe("partitionNestedWorkspaces", () => {
+  test("nests a valid subagent child under its visible parent", () => {
+    const partition = partitionNestedWorkspaces([
+      {
+        key: "wks_parent",
+        parentWorkspaceKey: null,
+        isSubagentWorkspace: false,
+      },
+      {
+        key: "wks_child",
+        parentWorkspaceKey: "wks_parent",
+        isSubagentWorkspace: true,
+      },
+    ]);
+    expect([...partition.nestedChildKeys]).toEqual(["wks_child"]);
+    expect(partition.childKeysByParentKey.get("wks_parent")).toEqual([
+      "wks_child",
+    ]);
+  });
+
+  test("does not nest normal user worktree workspaces", () => {
+    const partition = partitionNestedWorkspaces([
+      {
+        key: "wks_parent",
+        parentWorkspaceKey: null,
+        isSubagentWorkspace: false,
+      },
+      {
+        key: "wks_worktree",
+        parentWorkspaceKey: "wks_parent",
+        isSubagentWorkspace: false,
+      },
+    ]);
+    expect(partition.nestedChildKeys.size).toBe(0);
+    expect(partition.childKeysByParentKey.size).toBe(0);
+  });
+
+  test("keeps child workspaces with missing parents at the top level", () => {
+    const partition = partitionNestedWorkspaces([
+      {
+        key: "wks_orphan_child",
+        parentWorkspaceKey: "wks_archived_parent",
+        isSubagentWorkspace: true,
+      },
+    ]);
+    expect(partition.nestedChildKeys.has("wks_orphan_child")).toBe(false);
+    expect(partition.childKeysByParentKey.size).toBe(0);
+  });
+
+  test("supports multi-level grandchild nesting", () => {
+    const partition = partitionNestedWorkspaces([
+      {
+        key: "wks_parent",
+        parentWorkspaceKey: null,
+        isSubagentWorkspace: false,
+      },
+      {
+        key: "wks_child",
+        parentWorkspaceKey: "wks_parent",
+        isSubagentWorkspace: true,
+      },
+      {
+        key: "wks_grandchild",
+        parentWorkspaceKey: "wks_child",
+        isSubagentWorkspace: true,
+      },
+    ]);
+    expect(partition.nestedChildKeys.has("wks_child")).toBe(true);
+    expect(partition.nestedChildKeys.has("wks_grandchild")).toBe(true);
+    expect(partition.childKeysByParentKey.get("wks_parent")).toEqual([
+      "wks_child",
+    ]);
+    expect(partition.childKeysByParentKey.get("wks_child")).toEqual([
+      "wks_grandchild",
+    ]);
+  });
+
+  test("breaks parent cycles without dropping workspaces", () => {
+    const partition = partitionNestedWorkspaces([
+      {
+        key: "wks_a",
+        parentWorkspaceKey: "wks_b",
+        isSubagentWorkspace: true,
+      },
+      {
+        key: "wks_b",
+        parentWorkspaceKey: "wks_a",
+        isSubagentWorkspace: true,
+      },
+    ]);
+    expect(partition.nestedChildKeys.size).toBe(0);
+    expect(partition.childKeysByParentKey.size).toBe(0);
+  });
+
+  test("preserves relative order of siblings from input", () => {
+    const partition = partitionNestedWorkspaces([
+      {
+        key: "wks_parent",
+        parentWorkspaceKey: null,
+        isSubagentWorkspace: false,
+      },
+      {
+        key: "wks_child_b",
+        parentWorkspaceKey: "wks_parent",
+        isSubagentWorkspace: true,
+      },
+      {
+        key: "wks_child_a",
+        parentWorkspaceKey: "wks_parent",
+        isSubagentWorkspace: true,
+      },
+      {
+        key: "wks_child_c",
+        parentWorkspaceKey: "wks_parent",
+        isSubagentWorkspace: true,
+      },
+    ]);
+    expect(partition.childKeysByParentKey.get("wks_parent")).toEqual([
+      "wks_child_b",
+      "wks_child_a",
+      "wks_child_c",
+    ]);
   });
 });
 

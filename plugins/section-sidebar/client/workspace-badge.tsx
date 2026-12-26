@@ -4,23 +4,36 @@ import { WorkspaceRowBadge } from "@getpaseo/plugin/client/ui";
 import {
   DEFAULT_CATEGORY_SETTINGS,
   categorySettings,
+  getWorkspaceProjectRefKey,
   resolveProjectSection,
 } from "../shared/categories";
 
 export function WorkspaceCategoryBadge({ workspaceId }: PluginWorkspaceRowBadgeItemProps) {
   const workspace = useWorkspace(workspaceId);
+  const parentWorkspace = useWorkspace(
+    workspace?.parentWorkspace ?? workspaceId,
+  );
   const settingsState = useSettings(categorySettings);
 
-  if (!workspace || settingsState.status !== "ready") {
+  const effectiveSource =
+    workspace &&
+    !workspace.project &&
+    !workspace.projectId &&
+    workspace.parentWorkspace &&
+    parentWorkspace
+      ? parentWorkspace
+      : workspace;
+  if (!effectiveSource || settingsState.status !== "ready") {
     return null;
   }
 
   const values = settingsState.values ?? DEFAULT_CATEGORY_SETTINGS;
   const resolved = resolveProjectSection(
     {
-      refKey: workspace.project.key,
-      id: workspace.projectId,
-      rootPath: workspace.projectRootPath,
+      refKey: getWorkspaceProjectRefKey(effectiveSource),
+      id: effectiveSource.projectId ?? "",
+      rootPath:
+        effectiveSource.projectRootPath ?? effectiveSource.directory ?? "",
     },
     values,
   );
