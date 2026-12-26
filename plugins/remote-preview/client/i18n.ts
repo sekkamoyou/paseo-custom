@@ -13,6 +13,8 @@ export const messages = defineTranslations({
         previewHtml: "Preview {{name}}",
         previewTunnels: "Open {{name}} tunnels",
         dismissLabel: "Dismiss preview suggestion",
+        hideLocalShort: "Hide locally",
+        dismissShort: "Dismiss",
         hideOnDeviceLabel: "Hide preview pill on this device for {{host}}",
         hiddenOnDeviceToast:
           "Preview pills are now hidden for {{host}} on this device. Re-enable in Settings → Remote Preview.",
@@ -153,6 +155,8 @@ export const messages = defineTranslations({
         previewHtml: "{{name}} 미리보기",
         previewTunnels: "{{name}} 터널 열기",
         dismissLabel: "미리보기 추천 닫기",
+        hideLocalShort: "로컬 숨김",
+        dismissShort: "닫기",
         hideOnDeviceLabel: "이 기기에서 {{host}}의 미리보기 pill 숨기기",
         hiddenOnDeviceToast:
           "이 기기에서 {{host}}의 미리보기 pill을 숨겼습니다. Settings → Remote Preview에서 다시 켤 수 있습니다.",
@@ -293,6 +297,8 @@ export const messages = defineTranslations({
         previewHtml: "{{name}} をプレビュー",
         previewTunnels: "{{name}} のトンネルを開く",
         dismissLabel: "プレビュー候補を閉じる",
+        hideLocalShort: "ローカル非表示",
+        dismissShort: "閉じる",
         hideOnDeviceLabel: "このデバイスで {{host}} のプレビューピルを隠す",
         hiddenOnDeviceToast:
           "このデバイスで {{host}} のプレビューピルを非表示にしました。Settings → Remote Preview で再び有効にできます。",

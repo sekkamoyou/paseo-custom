@@ -4,10 +4,10 @@ import {
   useTranslation,
   useWorkspaceLayout,
 } from "@getpaseo/plugin/client";
-import { ComposerPill, Icon, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import { detectAgentLinksRpc } from "../shared/contracts";
 import { shouldShowComposerPillOnDevice } from "../shared/preview-logic";
 import {
@@ -21,6 +21,8 @@ const dismissedTargets = new Set<string>();
 type PillTarget =
   | { kind: "html"; key: string; label: string; path: string }
   | { kind: "tunnels"; key: string; label: string };
+
+type HoveredAction = "hideLocal" | "dismiss" | null;
 
 function baseName(filePath: string): string {
   const parts = filePath.split(/[\\/]/);
@@ -39,6 +41,8 @@ export function RemotePreviewComposerPill({
   const detectAgentLinks = useRpc(detectAgentLinksRpc);
   const workspaceLayout = useWorkspaceLayout(workspaceId);
   const [, setDismissTick] = useState(0);
+  const [mainHovered, setMainHovered] = useState(false);
+  const [hoveredAction, setHoveredAction] = useState<HoveredAction>(null);
   const localHostIds = useLocalHostIds();
   const allowOnDevice = shouldShowComposerPillOnDevice({
     platform: layout.platform,
@@ -100,76 +104,222 @@ export function RemotePreviewComposerPill({
     }
   }
 
+  const actionHoverBackground = mainHovered
+    ? theme.colors.surface0
+    : theme.colors.surface2;
+
   return (
-    <View style={styles.row}>
-      <ComposerPill
-        icon="Globe"
-        label={activeTarget.label}
-        title={title}
+    <View
+      style={[
+        styles.pill,
+        {
+          backgroundColor: mainHovered
+            ? theme.colors.surface2
+            : theme.colors.surface1,
+          borderColor: mainHovered
+            ? theme.colors.accent
+            : theme.colors.border,
+        },
+      ]}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={title}
         onPress={handleOpen}
-      />
-      {layout.platform === "web" ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("pill.hideOnDeviceLabel", {
-            host: host.label,
-          })}
-          hitSlop={6}
-          onPress={() => {
-            setHostMarkedLocal(host.id, true);
-            toast.show(
-              t("pill.hiddenOnDeviceToast", { host: host.label }),
-              {
-                variant: "success",
-                durationMs: 2400,
-              },
-            );
-          }}
+        onHoverIn={() => setMainHovered(true)}
+        onHoverOut={() => setMainHovered(false)}
+        style={styles.main}
+      >
+        <View style={styles.mainIcon}>
+          <Icon
+            name="Globe"
+            size={12}
+            color={
+              mainHovered
+                ? theme.colors.accent
+                : theme.colors.foregroundMuted
+            }
+          />
+        </View>
+        <Text
+          selectable={false}
+          numberOfLines={1}
           style={[
-            styles.dismiss,
+            styles.label,
             {
-              backgroundColor: theme.colors.surface1,
-              borderColor: theme.colors.border,
+              maxWidth: layout.compact ? 140 : 180,
+              color: mainHovered
+                ? theme.colors.foreground
+                : theme.colors.foregroundMuted,
             },
           ]}
         >
-          <Icon name="EyeOff" size={11} color={theme.colors.foregroundMuted} />
-        </Pressable>
-      ) : null}
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={t("pill.dismissLabel")}
-        hitSlop={6}
-        onPress={() => {
-          dismissedTargets.add(dismissKey);
-          setDismissTick((value) => value + 1);
-        }}
-        style={[
-          styles.dismiss,
-          {
-            backgroundColor: theme.colors.surface1,
-            borderColor: theme.colors.border,
-          },
-        ]}
-      >
-        <Icon name="X" size={11} color={theme.colors.foregroundMuted} />
+          {activeTarget.label}
+        </Text>
       </Pressable>
+
+      <View
+        style={[styles.divider, { backgroundColor: theme.colors.border }]}
+      />
+
+      <View style={styles.actions}>
+        {layout.platform === "web" ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("pill.hideOnDeviceLabel", {
+              host: host.label,
+            })}
+            hitSlop={4}
+            onHoverIn={() => setHoveredAction("hideLocal")}
+            onHoverOut={() =>
+              setHoveredAction((current) =>
+                current === "hideLocal" ? null : current,
+              )
+            }
+            onPress={() => {
+              setHostMarkedLocal(host.id, true);
+              toast.show(
+                t("pill.hiddenOnDeviceToast", { host: host.label }),
+                {
+                  variant: "success",
+                  durationMs: 2400,
+                },
+              );
+            }}
+            style={[
+              styles.actionButton,
+              {
+                backgroundColor:
+                  hoveredAction === "hideLocal"
+                    ? actionHoverBackground
+                    : "transparent",
+              },
+            ]}
+          >
+            <Icon
+              name="MonitorOff"
+              size={12}
+              color={
+                hoveredAction === "hideLocal"
+                  ? theme.colors.foreground
+                  : theme.colors.foregroundMuted
+              }
+            />
+            {hoveredAction === "hideLocal" ? (
+              <Text
+                selectable={false}
+                numberOfLines={1}
+                style={[
+                  styles.actionHoverLabel,
+                  { color: theme.colors.foreground },
+                ]}
+              >
+                {t("pill.hideLocalShort")}
+              </Text>
+            ) : null}
+          </Pressable>
+        ) : null}
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("pill.dismissLabel")}
+          hitSlop={4}
+          onHoverIn={() => setHoveredAction("dismiss")}
+          onHoverOut={() =>
+            setHoveredAction((current) =>
+              current === "dismiss" ? null : current,
+            )
+          }
+          onPress={() => {
+            dismissedTargets.add(dismissKey);
+            setDismissTick((value) => value + 1);
+          }}
+          style={[
+            styles.actionButton,
+            {
+              backgroundColor:
+                hoveredAction === "dismiss"
+                  ? actionHoverBackground
+                  : "transparent",
+            },
+          ]}
+        >
+          <Icon
+            name="X"
+            size={11}
+            color={
+              hoveredAction === "dismiss"
+                ? theme.colors.foreground
+                : theme.colors.foregroundMuted
+            }
+          />
+          {hoveredAction === "dismiss" ? (
+            <Text
+              selectable={false}
+              numberOfLines={1}
+              style={[
+                styles.actionHoverLabel,
+                { color: theme.colors.foreground },
+              ]}
+            >
+              {t("pill.dismissShort")}
+            </Text>
+          ) : null}
+        </Pressable>
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  row: {
+  pill: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-  },
-  dismiss: {
-    alignItems: "center",
-    justifyContent: "center",
-    width: 18,
-    height: 18,
+    height: 28,
+    paddingLeft: 10,
+    paddingRight: 5,
     borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
+    gap: 6,
+  },
+  main: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  mainIcon: {
+    flexShrink: 0,
+  },
+  label: {
+    fontSize: 12,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  divider: {
+    width: StyleSheet.hairlineWidth,
+    height: 12,
+    flexShrink: 0,
+  },
+  actions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+    flexShrink: 0,
+  },
+  actionButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 4,
+    height: 22,
+    borderRadius: 999,
+    paddingHorizontal: 5,
+  },
+  actionHoverLabel: {
+    fontSize: 10.5,
+    fontWeight: "500",
+    paddingRight: 2,
   },
 });

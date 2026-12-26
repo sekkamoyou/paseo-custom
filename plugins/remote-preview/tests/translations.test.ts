@@ -164,6 +164,12 @@ describe("remote-preview i18n", () => {
   });
 
   test("resolves per-device local-host labels and settings", () => {
+    expect(resolveFor("en", "pill.hideLocalShort")).toBe("Hide locally");
+    expect(resolveFor("ko", "pill.hideLocalShort")).toBe("로컬 숨김");
+    expect(resolveFor("ja", "pill.hideLocalShort")).toBe("ローカル非表示");
+    expect(resolveFor("en", "pill.dismissShort")).toBe("Dismiss");
+    expect(resolveFor("ko", "pill.dismissShort")).toBe("닫기");
+    expect(resolveFor("ja", "pill.dismissShort")).toBe("閉じる");
     expect(
       resolveFor("en", "pill.hideOnDeviceLabel", { host: "MacBook" }),
     ).toBe("Hide preview pill on this device for MacBook");
