@@ -279,10 +279,45 @@ export async function resolveProviderTargetModel(
   };
 }
 
+async function resolveAgentWorkspaceId(
+  paseo: PaseoApi,
+  agentId: string,
+  providedWorkspaceId: string | null | undefined,
+): Promise<string | null> {
+  const direct =
+    typeof providedWorkspaceId === "string"
+      ? providedWorkspaceId.trim()
+      : "";
+  if (direct) {
+    return direct;
+  }
+
+  const handle = paseo.agents.ref(agentId);
+  const currentWorkspaceId = handle.current()?.workspaceId?.trim();
+  if (currentWorkspaceId) {
+    return currentWorkspaceId;
+  }
+
+  try {
+    const refreshed = await handle.refresh();
+    const refreshedWorkspaceId =
+      refreshed?.agent?.workspaceId?.trim();
+    if (refreshedWorkspaceId) {
+      return refreshedWorkspaceId;
+    }
+  } catch {
+    // Ignore refresh errors; fall through to missing workspace handling.
+  }
+
+  const latestWorkspaceId = handle.current()?.workspaceId?.trim();
+  return latestWorkspaceId || null;
+}
+
 export interface GenerateSuggestionParams {
   paseo: PaseoApi;
   agentId: string;
   agentCwd: string;
+  agentWorkspaceId: string | null;
   agentProvider: string;
   settings: PromptSuggestionsSettingsValues;
   force?: boolean;
@@ -381,6 +416,7 @@ export class SuggestionService {
     paseo,
     agentId,
     agentCwd,
+    agentWorkspaceId,
     agentProvider,
     settings,
     force = false,
@@ -424,6 +460,26 @@ export class SuggestionService {
       turns.length === 0 ||
       !turns.some((turn) => turn.role === "assistant")
     ) {
+      return this.setIdle(agentId, generation);
+    }
+
+    const workspaceId = await resolveAgentWorkspaceId(
+      paseo,
+      agentId,
+      agentWorkspaceId,
+    );
+    if (!this.isCurrent(agentId, generation)) {
+      return this.getState(agentId);
+    }
+    if (!workspaceId) {
+      if (force) {
+        return this.setErrorState(
+          agentId,
+          "Agent workspace is unavailable.",
+          null,
+          generation,
+        );
+      }
       return this.setIdle(agentId, generation);
     }
 
@@ -501,20 +557,21 @@ export class SuggestionService {
         settings.language,
         turns,
       );
-      const createdHelper = await paseo.agents.create({
-        background: true,
-        autoArchive: true,
-        cwd: agentCwd || process.cwd(),
-        title: "Prompt suggestion",
-        config: {
-          provider: modelUsed,
-          ...(target.thinkingOptionId
-            ? { thinkingOptionId: target.thinkingOptionId }
-            : {}),
-          systemPrompt: buildSuggestionSystemPrompt(effectiveLanguage),
-        },
-        prompt: buildSuggestionUserPrompt(turns, effectiveLanguage),
-      });
+      const createdHelper = await paseo.workspaces
+        .ref(workspaceId)
+        .agents.create({
+          background: true,
+          autoArchive: true,
+          title: "Prompt suggestion",
+          config: {
+            provider: modelUsed,
+            ...(target.thinkingOptionId
+              ? { thinkingOptionId: target.thinkingOptionId }
+              : {}),
+            systemPrompt: buildSuggestionSystemPrompt(effectiveLanguage),
+          },
+          prompt: buildSuggestionUserPrompt(turns, effectiveLanguage),
+        });
 
       if (!this.isCurrent(agentId, generation)) {
         void createdHelper.archive().catch(() => {});
@@ -606,7 +663,7 @@ export class SuggestionService {
     agent,
   }: {
     paseo: PaseoApi;
-    agent: Pick<PluginHookAgent, "id" | "cwd" | "provider"> & {
+    agent: Pick<PluginHookAgent, "id" | "cwd" | "workspaceId" | "provider"> & {
       background?: boolean;
       parentAgentId?: string | null;
       parentAgent?: unknown;
@@ -620,6 +677,7 @@ export class SuggestionService {
       paseo,
       agentId: agent.id,
       agentCwd: agent.cwd,
+      agentWorkspaceId: agent.workspaceId ?? null,
       agentProvider: agent.provider,
       settings: this.settings,
       force: false,

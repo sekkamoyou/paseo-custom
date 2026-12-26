@@ -20,6 +20,7 @@ type PaseoApi = Parameters<typeof listAvailableProviderCatalog>[0];
 interface AgentTarget {
   cwd: string;
   provider: string;
+  workspaceId: string | null;
   background?: boolean;
   parentAgentId?: string | null;
   labels?: Readonly<Record<string, string>> | null;
@@ -28,6 +29,7 @@ interface AgentTarget {
 function toAgentTarget(agent: {
   cwd: string;
   provider: string;
+  workspaceId?: string;
   background?: boolean;
   labels?: Readonly<Record<string, string>>;
   parentAgentId?: string | null;
@@ -35,6 +37,11 @@ function toAgentTarget(agent: {
   return {
     cwd: agent.cwd,
     provider: agent.provider,
+    workspaceId:
+      typeof agent.workspaceId === "string" &&
+      agent.workspaceId.trim().length > 0
+        ? agent.workspaceId
+        : null,
     background: agent.background,
     parentAgentId:
       (agent as { parentAgentId?: string | null }).parentAgentId ?? null,
@@ -107,6 +114,7 @@ export default function contribute(server: PluginServerContext) {
       paseo: context.paseo,
       agentId: input.agentId,
       agentCwd: target.cwd,
+      agentWorkspaceId: target.workspaceId,
       agentProvider: target.provider,
       settings: service.getSettings(),
       force: true,
