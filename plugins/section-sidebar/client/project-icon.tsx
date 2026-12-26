@@ -296,7 +296,7 @@ export function ProjectIcon({
 
   const borderRadius = Math.max(4, Math.round(size * 0.24));
   const imageStyle = useMemo(
-    () => ({ width: size, height: size, borderRadius }),
+    () => ({ width: size, height: size, borderRadius, flexShrink: 0 }),
     [size, borderRadius],
   );
 
@@ -352,7 +352,11 @@ export function ProjectIcon({
   }
 
   if (svg) {
-    return <Icon icon={{ svg }} size={size} />;
+    return (
+      <View style={[styles.iconWrap, { width: size, height: size }]}>
+        <Icon icon={{ svg }} size={size} />
+      </View>
+    );
   }
 
   if (canRenderDataUri && imageSource && !imageError) {
@@ -367,11 +371,13 @@ export function ProjectIcon({
 
   if (HAS_NATIVE_PROJECT_ICON) {
     return (
-      <PaseoProjectIcon
-        project={project.ref}
-        size={size}
-        displayName={project.displayName}
-      />
+      <View style={[styles.iconWrap, { width: size, height: size }]}>
+        <PaseoProjectIcon
+          project={project.ref}
+          size={size}
+          displayName={project.displayName}
+        />
+      </View>
     );
   }
 
@@ -413,11 +419,18 @@ const styles = StyleSheet.create({
     overflow: "hidden",
     alignItems: "center",
     justifyContent: "center",
+    flexShrink: 0,
+  },
+  iconWrap: {
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
   },
   avatar: {
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",
     justifyContent: "center",
+    flexShrink: 0,
   },
   avatarText: {
     fontWeight: "700",

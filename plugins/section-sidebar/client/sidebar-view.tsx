@@ -688,6 +688,7 @@ function RunningSpinner({ size, color }: { size: number; color: string }) {
         height: size,
         alignItems: "center",
         justifyContent: "center",
+        flexShrink: 0,
         transform: [{ rotate }],
       }}
     >
@@ -1092,7 +1093,9 @@ function ActiveWorkspaceRow({
                   { backgroundColor: theme.colors.surface2, flexShrink: 0 },
                 ]}
               >
-                <Icon name="Server" size={9} color={theme.colors.foregroundMuted} />
+                <View style={styles.remoteHostPillIcon}>
+                  <Icon name="Server" size={9} color={theme.colors.foregroundMuted} />
+                </View>
                 <SidebarText
                   numberOfLines={1}
                   style={[
@@ -1359,7 +1362,9 @@ function WorkspaceRowItem({
               ) : null}
               {showBranch ? (
                 <View style={styles.branchRow}>
-                  <Icon name="GitBranch" size={10} color={theme.colors.foregroundMuted} />
+                  <View style={styles.branchIcon}>
+                    <Icon name="GitBranch" size={10} color={theme.colors.foregroundMuted} />
+                  </View>
                   <SidebarText
                     numberOfLines={1}
                     style={[styles.metaText, { color: theme.colors.foregroundMuted }]}
@@ -1384,7 +1389,9 @@ function WorkspaceRowItem({
               ) : null}
               {hostLabel ? (
                 <View style={styles.inlineHostRow}>
-                  <Icon name="Server" size={9} color={theme.colors.foregroundMuted} />
+                  <View style={styles.remoteHostPillIcon}>
+                    <Icon name="Server" size={9} color={theme.colors.foregroundMuted} />
+                  </View>
                   <SidebarText
                     numberOfLines={1}
                     style={[styles.metaText, { color: theme.colors.foregroundMuted }]}
@@ -1551,7 +1558,9 @@ function StandaloneAgentRow({
           </SidebarText>
           {hostLabel ? (
             <View style={styles.inlineHostRow}>
-              <Icon name="Server" size={9} color={theme.colors.foregroundMuted} />
+              <View style={styles.remoteHostPillIcon}>
+                <Icon name="Server" size={9} color={theme.colors.foregroundMuted} />
+              </View>
               <SidebarText style={[styles.metaText, { color: theme.colors.foregroundMuted }]}>
                 {hostLabel}
               </SidebarText>
@@ -1789,11 +1798,13 @@ function ProjectGroupItem({
             { opacity: pressed && !projectDrag.dragState ? 0.75 : 1 },
           ]}
         >
-          <Icon
-            name={collapsed ? "ChevronRight" : "ChevronDown"}
-            size={12}
-            color={theme.colors.foregroundMuted}
-          />
+          <View style={styles.chevronWrap}>
+            <Icon
+              name={collapsed ? "ChevronRight" : "ChevronDown"}
+              size={12}
+              color={theme.colors.foregroundMuted}
+            />
+          </View>
           <ProjectIcon project={project} size={18} customIcon={customIcon} />
           <SidebarText
             numberOfLines={1}
@@ -1810,7 +1821,9 @@ function ProjectGroupItem({
           ) : null}
           {remoteHostLabel ? (
             <View style={[styles.remoteHostPill, { backgroundColor: theme.colors.surface2 }]}>
-              <Icon name="Server" size={9} color={theme.colors.foregroundMuted} />
+              <View style={styles.remoteHostPillIcon}>
+                <Icon name="Server" size={9} color={theme.colors.foregroundMuted} />
+              </View>
               <SidebarText
                 numberOfLines={1}
                 style={[styles.remoteHostPillText, { color: theme.colors.foregroundMuted }]}
@@ -2127,11 +2140,13 @@ function FallbackProjectGroupItem({
             { opacity: pressed && !projectDrag.dragState ? 0.75 : 1 },
           ]}
         >
-          <Icon
-            name={collapsed ? "ChevronRight" : "ChevronDown"}
-            size={12}
-            color={theme.colors.foregroundMuted}
-          />
+          <View style={styles.chevronWrap}>
+            <Icon
+              name={collapsed ? "ChevronRight" : "ChevronDown"}
+              size={12}
+              color={theme.colors.foregroundMuted}
+            />
+          </View>
           <ProjectIcon project={syntheticProject} size={18} customIcon={customIcon} />
           <SidebarText
             numberOfLines={1}
@@ -2148,7 +2163,9 @@ function FallbackProjectGroupItem({
           ) : null}
           {remoteHostLabel ? (
             <View style={[styles.remoteHostPill, { backgroundColor: theme.colors.surface2 }]}>
-              <Icon name="Server" size={9} color={theme.colors.foregroundMuted} />
+              <View style={styles.remoteHostPillIcon}>
+                <Icon name="Server" size={9} color={theme.colors.foregroundMuted} />
+              </View>
               <SidebarText
                 numberOfLines={1}
                 style={[styles.remoteHostPillText, { color: theme.colors.foregroundMuted }]}
@@ -2326,11 +2343,13 @@ function SectionHeader({
           { opacity: pressed ? 0.75 : 1 },
         ]}
       >
-        <Icon
-          name={isCollapsed ? "ChevronRight" : "ChevronDown"}
-          size={12}
-          color={mutedTitle ? theme.colors.foregroundMuted : iconColor}
-        />
+        <View style={styles.chevronWrap}>
+          <Icon
+            name={isCollapsed ? "ChevronRight" : "ChevronDown"}
+            size={12}
+            color={mutedTitle ? theme.colors.foregroundMuted : iconColor}
+          />
+        </View>
         <View
           style={[
             styles.sectionIconBadge,
@@ -2500,11 +2519,13 @@ function ActiveSessionsHeader({
             { opacity: pressed ? 0.75 : 1 },
           ]}
         >
-          <Icon
-            name={isCollapsed ? "ChevronRight" : "ChevronDown"}
-            size={12}
-            color={accentColor}
-          />
+          <View style={styles.chevronWrap}>
+            <Icon
+              name={isCollapsed ? "ChevronRight" : "ChevronDown"}
+              size={12}
+              color={accentColor}
+            />
+          </View>
           <View style={[styles.sectionIconBadge, { backgroundColor: `${accentColor}28` }]}>
             <Icon name={icon} size={12} color={accentColor} />
           </View>
@@ -4141,7 +4162,9 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                       { backgroundColor: getHostStatusColor(host.status, theme) },
                     ]}
                   />
-                  <Icon name="Server" size={12} color={theme.colors.foregroundMuted} />
+                  <View style={styles.offlineHostIcon}>
+                    <Icon name="Server" size={12} color={theme.colors.foregroundMuted} />
+                  </View>
                   <SidebarText
                     numberOfLines={1}
                     style={[styles.offlineHostName, { color: theme.colors.foregroundMuted }]}
@@ -4283,7 +4306,9 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                 { backgroundColor: pressed ? theme.colors.surface1 : "transparent" },
               ]}
             >
-              <Icon name="FolderPlus" size={14} color={theme.colors.foregroundMuted} />
+              <View style={styles.toolbarGhostIcon}>
+                <Icon name="FolderPlus" size={14} color={theme.colors.foregroundMuted} />
+              </View>
               <SidebarText
                 numberOfLines={1}
                 style={[styles.addSectionText, { color: theme.colors.foregroundMuted }]}
@@ -4300,7 +4325,9 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                 { backgroundColor: pressed ? theme.colors.surface1 : "transparent" },
               ]}
             >
-              <Icon name="Plus" size={14} color={theme.colors.foregroundMuted} />
+              <View style={styles.toolbarGhostIcon}>
+                <Icon name="Plus" size={14} color={theme.colors.foregroundMuted} />
+              </View>
               <SidebarText
                 numberOfLines={1}
                 style={[styles.addSectionText, { color: theme.colors.foregroundMuted }]}
@@ -4815,16 +4842,34 @@ const styles = StyleSheet.create({
   addSectionText: {
     fontSize: 12,
     fontWeight: "500",
+    flexShrink: 1,
+    minWidth: 0,
   },
   toolbarRight: {
     flexDirection: "row",
     alignItems: "center",
     gap: 2,
+    flexShrink: 0,
   },
   toolbarIconBtn: {
     width: 26,
     height: 26,
     borderRadius: 6,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
+  toolbarGhostIcon: {
+    width: 14,
+    height: 14,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  chevronWrap: {
+    width: 12,
+    height: 12,
+    flexShrink: 0,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -4846,16 +4891,20 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderRadius: 6,
     borderWidth: StyleSheet.hairlineWidth,
+    flexShrink: 0,
   },
   hostStatusDot: {
     width: 6,
     height: 6,
     borderRadius: 3,
+    flexShrink: 0,
   },
   hostChipText: {
     fontSize: 11,
     lineHeight: 14,
     maxWidth: 110,
+    flexShrink: 1,
+    minWidth: 0,
   },
   hostChipCount: {
     fontSize: 11,
@@ -4863,6 +4912,7 @@ const styles = StyleSheet.create({
     fontWeight: "500",
     opacity: 0.7,
     fontVariant: ["tabular-nums"],
+    flexShrink: 0,
   },
   searchContainer: {
     paddingHorizontal: 8,
@@ -4885,11 +4935,13 @@ const styles = StyleSheet.create({
   sortHeaderPrefix: {
     fontSize: 11,
     fontWeight: "500",
+    flexShrink: 0,
   },
   sortHeaderMode: {
     fontSize: 11,
     fontWeight: "600",
     flexShrink: 1,
+    minWidth: 0,
     textAlign: "right",
   },
   sortBar: {
@@ -4911,6 +4963,7 @@ const styles = StyleSheet.create({
     position: "relative",
     alignItems: "center",
     justifyContent: "center",
+    flexShrink: 0,
   },
   sortTriggerTooltip: {
     position: "absolute",
@@ -4986,16 +5039,19 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
     borderRadius: 999,
     borderWidth: 1,
+    flexShrink: 0,
   },
   activeHeaderStatusCount: {
     fontSize: 10,
     fontWeight: "700",
     fontVariant: ["tabular-nums"],
+    flexShrink: 0,
   },
   activeHeaderStatusDot: {
     width: 6,
     height: 6,
     borderRadius: 3,
+    flexShrink: 0,
   },
   activeRunningStatusRow: {
     flexDirection: "row",
@@ -5039,11 +5095,13 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
+    minWidth: 0,
   },
   sectionHeaderActions: {
     flexDirection: "row",
     alignItems: "center",
     gap: 1,
+    flexShrink: 0,
   },
   sectionIconBadge: {
     width: 19,
@@ -5051,17 +5109,20 @@ const styles = StyleSheet.create({
     borderRadius: 5,
     alignItems: "center",
     justifyContent: "center",
+    flexShrink: 0,
   },
   sectionTitle: {
     fontSize: 12,
     fontWeight: "700",
     letterSpacing: 0.2,
     flexShrink: 1,
+    minWidth: 0,
   },
   sectionCountBadge: {
     paddingHorizontal: 6,
     paddingVertical: 1,
     borderRadius: 999,
+    flexShrink: 0,
   },
   sectionCountText: {
     fontSize: 10,
@@ -5071,6 +5132,7 @@ const styles = StyleSheet.create({
     width: 6,
     height: 6,
     borderRadius: 3,
+    flexShrink: 0,
   },
   sectionBody: {
     paddingLeft: 4,
@@ -5108,6 +5170,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "600",
     flexShrink: 1,
+    minWidth: 0,
   },
   remoteHostPill: {
     flexDirection: "row",
@@ -5117,16 +5180,27 @@ const styles = StyleSheet.create({
     paddingVertical: 1,
     borderRadius: 4,
     maxWidth: 92,
+    flexShrink: 0,
+  },
+  remoteHostPillIcon: {
+    width: 9,
+    height: 9,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
   },
   remoteHostPillText: {
     fontSize: 9.5,
     fontWeight: "500",
     flexShrink: 1,
+    minWidth: 0,
+    maxWidth: 92,
   },
   autoBadge: {
     paddingHorizontal: 4,
     paddingVertical: 1,
     borderRadius: 4,
+    flexShrink: 0,
   },
   autoBadgeText: {
     fontSize: 9,
@@ -5136,10 +5210,12 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 1,
+    flexShrink: 0,
   },
   projectCount: {
     fontSize: 10.5,
     paddingHorizontal: 4,
+    flexShrink: 0,
   },
   projectRunningDot: {
     flexShrink: 0,
@@ -5150,6 +5226,7 @@ const styles = StyleSheet.create({
     borderRadius: 5,
     alignItems: "center",
     justifyContent: "center",
+    flexShrink: 0,
   },
   workspaceList: {
     marginLeft: 11.5,
@@ -5198,6 +5275,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     position: "relative",
+    flexShrink: 0,
   },
   statusOverlayDot: {
     position: "absolute",
@@ -5217,15 +5295,18 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
+    minWidth: 0,
   },
   workspaceTitle: {
     fontSize: 12.5,
     flexShrink: 1,
+    minWidth: 0,
   },
   agentCountPill: {
     paddingHorizontal: 4,
     paddingVertical: 0.5,
     borderRadius: 4,
+    flexShrink: 0,
   },
   agentCountText: {
     fontSize: 9.5,
@@ -5242,22 +5323,33 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 3,
     flexShrink: 1,
+    minWidth: 0,
+  },
+  branchIcon: {
+    width: 10,
+    height: 10,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
   },
   inlineHostRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 3,
     flexShrink: 1,
+    minWidth: 0,
   },
   metaText: {
     fontSize: 11,
     flexShrink: 1,
+    minWidth: 0,
   },
   runningStatusRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
     flexShrink: 1,
+    minWidth: 0,
   },
   runningMetaText: {
     fontWeight: "600",
@@ -5266,6 +5358,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
+    flexShrink: 0,
   },
   diffText: {
     fontSize: 10.5,
@@ -5282,9 +5375,11 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
+    flexShrink: 0,
   },
   timeText: {
     fontSize: 10.5,
+    flexShrink: 0,
   },
   emptyProjectRow: {
     paddingLeft: 6,
@@ -5307,12 +5402,21 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     borderWidth: StyleSheet.hairlineWidth,
   },
+  offlineHostIcon: {
+    width: 12,
+    height: 12,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   offlineHostName: {
     flex: 1,
     fontSize: 11.5,
     fontWeight: "500",
+    minWidth: 0,
   },
   offlineHostStatus: {
     fontSize: 10.5,
+    flexShrink: 0,
   },
 });
