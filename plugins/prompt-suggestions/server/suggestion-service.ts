@@ -13,6 +13,7 @@ import {
   buildSuggestionUserPrompt,
   extractRecentConversationTurns,
   isFastModelCandidate,
+  isProviderErrorText,
   parseSuggestionOutput,
   pickFastestProviderModel,
   resolveEffectiveLanguage,
@@ -337,7 +338,15 @@ export class SuggestionService {
         return this.getState(agentId);
       }
 
-      const suggestion = parseSuggestionOutput(result?.lastMessage);
+      const rawOutput =
+        typeof result?.lastMessage === "string"
+          ? result.lastMessage.trim()
+          : "";
+      const providerError =
+        rawOutput.length > 0 && isProviderErrorText(rawOutput);
+      const suggestion = providerError
+        ? null
+        : parseSuggestionOutput(rawOutput);
       if (suggestion) {
         const readyState: SuggestionState = {
           agentId,
@@ -351,8 +360,9 @@ export class SuggestionService {
       }
 
       if (force) {
-        const errorMessage =
-          result?.status === "timeout"
+        const errorMessage = providerError
+          ? rawOutput
+          : result?.status === "timeout"
             ? "Suggestion timed out."
             : result?.status === "error" && result.error
               ? result.error

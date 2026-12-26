@@ -596,6 +596,42 @@ function isMetaChatter(value: string): boolean {
   return META_CHATTER_PATTERNS.some((pattern) => pattern.test(value));
 }
 
+const PROVIDER_ERROR_PATTERNS: readonly RegExp[] = [
+  /^\[(?:system\s+error|error|warning|rate\s*limit|quota)\]/i,
+  /^(?:system\s+error|api\s+error|rate\s*limit(?:\s+error)?|quota\s+exceeded|usage\s+limit|overloaded|unauthorized|authentication\s+(?:error|failed))\b[:\s-]*/i,
+  /you(?:'|’)?ve\s+hit\s+your\s+.*limit/i,
+  /hit\s+your\s+(?:\d+[- ]?hour|daily|weekly|monthly|usage|rate)\s+limit/i,
+  /\b(?:too\s+many\s+requests|quota\s+exceeded|insufficient\s+quota|credit\s+balance\s+is\s+too\s+low|billing\s+(?:error|limit)|service\s+temporarily\s+unavailable|overloaded_error)\b/i,
+  /\b(?:http\s*)?(?:401|402|403|429|500|502|503|529)\b.*\b(?:error|limit|denied|unavailable|overloaded)\b/i,
+];
+
+const RATE_LIMIT_ERROR_PATTERN = /\brate\s*limit(?:ed)?\b/i;
+const RATE_LIMIT_ERROR_CONTEXT_PATTERN =
+  /\b(?:exceeded|reached|hit|error|limited|try\s+again|too\s+many|retry|wait|quota|429)\b/i;
+const RATE_LIMIT_BENIGN_MENTION_PATTERN =
+  /\brate\s*limit(?:ed)?\s+(?:test|tests|spec|specs|logic|code|check|checks|bug|issue|middleware|policy|handling|message)\b/i;
+
+export function isProviderErrorText(raw: string): boolean {
+  if (typeof raw !== "string") {
+    return false;
+  }
+  const text = raw.trim();
+  if (!text) {
+    return false;
+  }
+  if (PROVIDER_ERROR_PATTERNS.some((pattern) => pattern.test(text))) {
+    return true;
+  }
+  if (
+    RATE_LIMIT_ERROR_PATTERN.test(text) &&
+    !RATE_LIMIT_BENIGN_MENTION_PATTERN.test(text) &&
+    RATE_LIMIT_ERROR_CONTEXT_PATTERN.test(text)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function parseSuggestionOutput(
   raw: string | null | undefined,
 ): string | null {
@@ -604,6 +640,9 @@ export function parseSuggestionOutput(
   }
   let text = raw.trim();
   if (!text) {
+    return null;
+  }
+  if (isProviderErrorText(text)) {
     return null;
   }
 
@@ -616,6 +655,9 @@ export function parseSuggestionOutput(
   if (!line) {
     return null;
   }
+  if (isProviderErrorText(line)) {
+    return null;
+  }
 
   line = stripLeadingLabels(line);
   line = stripOuterQuotes(line);
@@ -624,6 +666,9 @@ export function parseSuggestionOutput(
 
   text = line.replace(/\s+/g, " ").trim();
   if (!text) {
+    return null;
+  }
+  if (isProviderErrorText(text)) {
     return null;
   }
   if (isNoneToken(text)) {

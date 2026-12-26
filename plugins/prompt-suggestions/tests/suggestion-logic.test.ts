@@ -19,6 +19,7 @@ import {
   detectLanguageInText,
   extractRecentConversationTurns,
   isFastModelCandidate,
+  isProviderErrorText,
   parseSuggestionOutput,
   pickFastestProviderModel,
   resolveEffectiveLanguage,
@@ -759,6 +760,34 @@ describe("parseSuggestionOutput", () => {
       parseSuggestionOutput("I think the next prompt is to run tests."),
     ).toBeNull();
     expect(parseSuggestionOutput("x".repeat(170))).toBeNull();
+  });
+
+  test("rejects provider, system, quota, and rate-limit error messages", () => {
+    const providerErrors = [
+      "[System Error] You've hit your 5-hour limit · resets 12am (Asia/Tokyo)",
+      "[Error] Rate limit exceeded, try again later",
+      "API Error: 429 Too Many Requests",
+      "Your credit balance is too low to access the API",
+    ];
+    for (const raw of providerErrors) {
+      expect(isProviderErrorText(raw)).toBe(true);
+      expect(parseSuggestionOutput(raw)).toBeNull();
+    }
+  });
+
+  test("keeps normal user prompts that mention error or limit", () => {
+    expect(parseSuggestionOutput("에러 원인 확인해줘")).toBe(
+      "에러 원인 확인해줘",
+    );
+    expect(
+      parseSuggestionOutput("Check why the rate limit test failed"),
+    ).toBe("Check why the rate limit test failed");
+    expect(parseSuggestionOutput("5시간 제한 표시 고쳐줘")).toBe(
+      "5시간 제한 표시 고쳐줘",
+    );
+    expect(isProviderErrorText("Check why the rate limit test failed")).toBe(
+      false,
+    );
   });
 
   test("caps long clean suggestions at 140 characters", () => {
