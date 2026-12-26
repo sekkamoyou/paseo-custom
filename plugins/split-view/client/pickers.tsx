@@ -17,6 +17,11 @@ import { useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { messages } from "./i18n";
 import { useIsCustomSidebarActive, type SplitViewBridgeApi } from "./split-bridge";
+import {
+  getWorkspaceProjectGroupKey,
+  resolveWorkspaceProjectDisplayName,
+  type WorkspaceProjectNameOrigin,
+} from "./workspace-project";
 
 export const SESSION_PICKER_ID = "pick-session";
 
@@ -57,7 +62,7 @@ function TargetRow({ workspaceRef, theme, onSelect }: {
     <PickerRow
       theme={theme}
       title={workspace.title?.trim() || workspace.name}
-      detail={workspace.projectDisplayName}
+      detail={workspace.projectDisplayName ?? ""}
       onPress={() => onSelect(workspaceRef)}
     />
   );
@@ -162,7 +167,9 @@ function SessionRow({ agentRef, hostLabel, projectNames, theme, onSelect }: {
   if (!agent) return null;
 
   const title = agent.title?.trim() || undefined;
-  const projectName = projectNames.get(agent.workspace.key);
+  const projectName = agent.workspace?.key
+    ? projectNames.get(agent.workspace.key)
+    : undefined;
   return (
     <PickerRow
       theme={theme}
@@ -182,21 +189,75 @@ export function createSessionPicker(bridge: SplitViewBridgeApi) {
     const hosts = useHosts();
     const hostLabels = useMemo(() => new Map(hosts.map((entry) => [entry.serverId, entry.label])), [hosts]);
     const projectGroups = useWorkspaces({
-      groupBy: (workspace) => ({ key: workspace.project.key, title: workspace.projectDisplayName }),
+      groupBy: (workspace) => ({
+        key: getWorkspaceProjectGroupKey(workspace),
+        title: workspace.projectDisplayName ?? "",
+      }),
     });
+    const workspaceOriginGroups = useWorkspaces({
+      groupBy: (workspace) =>
+        JSON.stringify([
+          workspace.ref.key,
+          workspace.projectDisplayName ?? null,
+          workspace.parentWorkspace?.key ?? null,
+        ]),
+    });
+    const workspaceOriginByKey = useMemo(() => {
+      const origins = new Map<string, WorkspaceProjectNameOrigin>();
+      for (const group of workspaceOriginGroups) {
+        try {
+          const parsed: unknown = JSON.parse(group.key);
+          if (!Array.isArray(parsed) || parsed.length < 3) continue;
+          const [workspaceKey, projectDisplayName, parentWorkspaceKey] = parsed;
+          if (typeof workspaceKey !== "string" || workspaceKey.length === 0) {
+            continue;
+          }
+          origins.set(workspaceKey, {
+            workspaceKey,
+            projectDisplayName:
+              typeof projectDisplayName === "string"
+                ? projectDisplayName
+                : null,
+            parentWorkspaceKey:
+              typeof parentWorkspaceKey === "string"
+                ? parentWorkspaceKey
+                : null,
+          });
+        } catch {
+          // Ignore malformed group keys.
+        }
+      }
+      return origins;
+    }, [workspaceOriginGroups]);
     const projectNames = useMemo(() => {
       const names = new Map<string, string>();
       for (const { title, items } of projectGroups) {
         if (!title) continue;
         for (const workspace of items) names.set(workspace.key, title);
       }
+      for (const [workspaceKey, origin] of workspaceOriginByKey) {
+        if (names.has(workspaceKey)) continue;
+        const resolved = resolveWorkspaceProjectDisplayName(
+          {
+            key: workspaceKey,
+            projectDisplayName: origin.projectDisplayName,
+            parentWorkspace: origin.parentWorkspaceKey
+              ? { key: origin.parentWorkspaceKey }
+              : null,
+          },
+          workspaceOriginByKey,
+        );
+        if (resolved) names.set(workspaceKey, resolved);
+      }
       return names;
-    }, [projectGroups]);
+    }, [projectGroups, workspaceOriginByKey]);
     const sessionRefs = useAgents({
       where: (agent) => !agent.background && [
         agent.title || t("untitledSession"),
         agent.cwd,
-        projectNames.get(agent.workspace.key),
+        agent.workspace?.key
+          ? projectNames.get(agent.workspace.key)
+          : undefined,
         hostLabels.get(agent.hostId) ?? agent.hostId,
       ].some((value) => value?.toLowerCase().includes(query)),
       orderBy: ["lastActivityAt", "desc"],
