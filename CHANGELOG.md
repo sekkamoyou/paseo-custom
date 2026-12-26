@@ -5,6 +5,9 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 
 ## `section-sidebar`
 
+### `0.6.3` (2026-12-27)
+- **Prevent status label truncation**: Keep workspace and active-session status labels (`Running`, `실행 중`, etc.) from truncating to ellipsis when paired with branch names and large diff stats by disabling flex-shrinking on status text and allowing branch/host metadata to absorb narrow widths.
+
 ### `0.6.2` (2026-12-26)
 - **Prevent icon squishing on narrow sidebars**: Fixed CSS Flexbox `flex-shrink` squeezing collapsible chevrons, remote-host badge icons, project icons, and row icons on narrow desktop/Electron sidebars when long project or section titles truncate.
 
@@ -79,6 +82,12 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 
 ## `prompt-suggestions`
 
+### `0.2.0` (2026-12-27)
+- **Per-provider lightweight model selection**: Automatically selects each provider's latest lightweight model (latest non-legacy Haiku for Claude, `mini`/`luna` for Codex, `flash-lite`/`flash`/`helium` for Antigravity/Gemini) without ever falling back to a different provider, with per-provider model overrides (`Auto`, `Disabled`, or explicit model) in Settings → Prompt Suggestions.
+- **Unconfigured provider notice pill**: Shows a dismissible notice pill linking directly to Settings when an active session uses a provider without a built-in lightweight default (such as OpenCode Go) instead of silently failing or cross-calling another provider.
+- **Subagent exclusion**: Skips prediction generation, RPC regeneration, and composer pill rendering on child subagents and background agents.
+- **Workspace-scoped helper agents**: Spawns hidden prediction helper agents inside the existing workspace (`paseo.workspaces.ref(workspaceId).agents.create`) instead of passing raw `cwd`, preventing Paseo from auto-registering git worktrees as duplicate projects.
+
 ### `0.1.2` (2026-12-26)
 - **Filter provider & system error outputs**: Rejected rate-limit, quota, and `[System Error]` messages from helper agent outputs so provider errors are never shown as clickable `Tab` prompt suggestions.
 
@@ -91,6 +100,9 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 - **Multilingual detection & settings**: Detects Korean, Japanese, and English from the latest user turn (stripping short quoted snippets, code blocks, URLs, and pasted error logs) and prompts natively in the detected language matching the user's tone, with Settings for enable/disable, model selection, language override, loading indicator, timeout, Command Center regeneration, and full EN/KO/JA localization.
 
 ## `remote-preview`
+
+### `0.1.1` (2026-12-27)
+- **Unified composer pill layout**: Redesigned the composer preview pill into a single rounded capsule matching Paseo's native pill geometry, placing the desktop local-host hide button (`MonitorOff`) and dismiss button (`X`) inside the pill behind a thin vertical divider with inline expanding hover labels (`Hide locally`/`Dismiss`, `로컬 숨김`/`닫기`, `ローカル非表示`/`閉じる`) that never clip inside Paseo's horizontal pill bar.
 
 ### `0.1.0` (2026-12-26)
 - **Bundled HTML file viewer & dynamic asset bridge**: Adds a **Bundled HTML Preview** file panel for `.html`/`.htm` files that inlines local images (`<img>`, `srcset`, CSS `url()`, `file://`, root-relative paths, favicons, SVG `<image>`), CSS (`@import`), fonts, and local JS, plus a runtime dynamic asset bridge (`preview.html.asset`) that streams JS-loaded images and `fetch()` assets on demand over Paseo RPC with live loading badges and error reporting.
