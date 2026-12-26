@@ -1,0 +1,9 @@
+{
+  "id": "remote-preview",
+  "name": "Remote Preview",
+  "icon": "assets/icon.png",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.21.3"
+  }
+}
