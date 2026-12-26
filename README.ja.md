@@ -13,6 +13,7 @@
 | `generative-ui` | [`plugins/generative-ui`](./plugins/generative-ui) | あらゆる LLM プロバイダーが `generative-ui` コードブロックから SVG 図解・チャート・ゲージ・計算機・スライダー・シミュレーター・ライブプレビューなどの視覚的ウィジェットをチャット本文に直接表示できます。デフォルトはオフで、オフのときはプロンプトもツールも一切注入しません。入力欄のトグル、入力欄上の `Generative UI` ステータスピル（オンで有彩色／オフで無彩色アイコン）、サンドボックス化された `HtmlFrame`、チャット別の個別設定に対応します。 |
 | `usage-sidebar` | [`plugins/usage-sidebar`](./plugins/usage-sidebar) | サイドバー下部に複数プロバイダーの使用量ミニメーターを常駐表示します。プロバイダー SVG アイコン、進捗バー、オプションのペースマーカー、項目名横のリセットカウントダウン、カスタム固定項目名、ローカライズされた期間ラベル（`5時間`、`週間`、`月間`、`ローリング`）に対応します。ヘッダーやメーターをクリックすると、フルスクリーンダッシュボード拡張と Command Center ショートカットを備えたネイティブモーダル概要が開き、使用率/残量％切替、手動更新、固定・並べ替え、固定項目の名前変更（Android ハングル IME 対応）、アカウントの表示/非表示切替、英語・韓国語・日本語に対応します。 |
 | `prompt-suggestions` | [`plugins/prompt-suggestions`](./plugins/prompt-suggestions) | 対話型エージェントがターンを終えると、次に入力しそうなフォローアッププロンプトを予測し、入力欄の上にクリック可能なサジェストピルを表示します。`Tab` を押すかピルをクリックすると入力欄に入力してフォーカスでき、入力中は自動的に非表示になって入力欄を消すと再表示され、ショートカットは Settings → Shortcuts で変更できます。Paseo の隠し `background: true, autoArchive: true` ヘルパーエージェントと最速モデルの自動選択または指定した `provider/model` を使い、最新のユーザーターンから韓国語・日本語・英語を判定してその言語で自然に提案し、英語・韓国語・日本語のローカライズに対応します。 |
+| `remote-preview` | [`plugins/remote-preview`](./plugins/remote-preview) | `.html`/`.htm` ファイルを、画像・CSS・フォント・ローカル JS をインライン化するバンドル HTML ファイルビューアーとランタイム動的アセットブリッジでプレビューし、任意のホストの HTML パスや `localhost` サーバーをプライベートな Tailscale Serve または Cloudflare Quick Tunnel 経由でワークスペースパネルに開きます。チャットで HTML ファイルやローカルサーバーを参照するとワンタップの入力欄プレビューピルを表示し、デバイスごとのローカルホスト非表示と英語・韓国語・日本語のローカライズに対応します。 |
 
 セクションサイドバーとスプリットビューを有効にすると、セクションサイドバーのワークスペースと独立セッションに **分割ビューで開く** が追加されます。各プラグインは単独でもインストールして使用できます。
 
@@ -33,6 +34,7 @@ paseo daemon config set pluginsEnabled true
 - `git:sekkamoyou/paseo-custom:plugins/generative-ui`
 - `git:sekkamoyou/paseo-custom:plugins/usage-sidebar`
 - `git:sekkamoyou/paseo-custom:plugins/prompt-suggestions`
+- `git:sekkamoyou/paseo-custom:plugins/remote-preview`
 
 ### CLI から GitHub 経由でインストール
 
@@ -51,6 +53,9 @@ paseo plugin enable usage-sidebar
 
 paseo plugin add git:sekkamoyou/paseo-custom:plugins/prompt-suggestions
 paseo plugin enable prompt-suggestions
+
+paseo plugin add git:sekkamoyou/paseo-custom:plugins/remote-preview
+paseo plugin enable remote-preview
 ```
 
 ### ローカルクローンからインストール
@@ -70,6 +75,9 @@ paseo plugin enable usage-sidebar
 
 paseo plugin add /path/to/paseo-custom/plugins/prompt-suggestions
 paseo plugin enable prompt-suggestions
+
+paseo plugin add /path/to/paseo-custom/plugins/remote-preview
+paseo plugin enable remote-preview
 ```
 
 `section-sidebar` を有効にしたあと、**Settings → Sidebar → Sidebar view** で **セクションサイドバー** を選択すると適用されます。`generative-ui` を有効にするとデフォルトは **オフ** です。入力欄の **Generative UI** トグル、または入力欄上の **Generative UI** ピルをクリックしてチャットごとに切り替えられ、**Settings → Plugins → Generative UI** で **デフォルトで Generative UI を有効にする** をオンにすることもできます。
@@ -85,6 +93,7 @@ paseo plugin update split-view
 paseo plugin update generative-ui
 paseo plugin update usage-sidebar
 paseo plugin update prompt-suggestions
+paseo plugin update remote-preview
 ```
 
 ローカルディレクトリからインストールしている場合は `paseo plugin reload <plugin-id>` で即時反映できます。変更履歴は [CHANGELOG.md](./CHANGELOG.md) を参照してください。

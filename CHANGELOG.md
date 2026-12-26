@@ -5,6 +5,9 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 
 ## `section-sidebar`
 
+### `0.6.2` (2026-12-26)
+- **Prevent icon squishing on narrow sidebars**: Fixed CSS Flexbox `flex-shrink` squeezing collapsible chevrons, remote-host badge icons, project icons, and row icons on narrow desktop/Electron sidebars when long project or section titles truncate.
+
 ### `0.6.1` (2026-12-25)
 - **Plugin icon**: Added a 512×512 PNG manifest icon (`assets/icon.png`) styled as a cohesive sky-blue squircle depicting the collapsible section and project hierarchy.
 
@@ -76,6 +79,9 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 
 ## `prompt-suggestions`
 
+### `0.1.2` (2026-12-26)
+- **Filter provider & system error outputs**: Rejected rate-limit, quota, and `[System Error]` messages from helper agent outputs so provider errors are never shown as clickable `Tab` prompt suggestions.
+
 ### `0.1.1` (2026-12-25)
 - **Plugin icon**: Added a 512×512 PNG manifest icon (`assets/icon.png`) styled as a cohesive coral squircle featuring a Tab-accept pill glyph.
 
@@ -83,3 +89,10 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 - **Composer next-prompt predictions**: Automatically predicts the user's likely follow-up prompt whenever an interactive agent finishes a turn (`agent.turn.after`) and displays a clickable suggestion pill directly above the composer input box (`addComposerPillItem`) with zero extra API keys (uses Paseo's hidden `background: true, autoArchive: true` helper agent with automatic fastest-model selection or a user-chosen `provider/model`).
 - **`Tab` acceptance & re-appear on clear**: Press `Tab` (customizable in Settings → Shortcuts, shown as a native `<Shortcut>` keycap) or click the pill to fill and focus the composer; hides automatically while typing, reappears if you clear the input box, clears on the next turn (`agent.turn.before`), and dismisses explicitly via `X`.
 - **Multilingual detection & settings**: Detects Korean, Japanese, and English from the latest user turn (stripping short quoted snippets, code blocks, URLs, and pasted error logs) and prompts natively in the detected language matching the user's tone, with Settings for enable/disable, model selection, language override, loading indicator, timeout, Command Center regeneration, and full EN/KO/JA localization.
+
+## `remote-preview`
+
+### `0.1.0` (2026-12-26)
+- **Bundled HTML file viewer & dynamic asset bridge**: Adds a **Bundled HTML Preview** file panel for `.html`/`.htm` files that inlines local images (`<img>`, `srcset`, CSS `url()`, `file://`, root-relative paths, favicons, SVG `<image>`), CSS (`@import`), fonts, and local JS, plus a runtime dynamic asset bridge (`preview.html.asset`) that streams JS-loaded images and `fetch()` assets on demand over Paseo RPC with live loading badges and error reporting.
+- **Remote Preview workspace panel & tunnels**: Adds a workspace panel for opening any host `.html` path (with bare-filename auto-lookup across recent chats, workspace subfolders, and temp directories), auto-detecting recent chat/tool HTML & `localhost` links, and exposing local ports or static folders via private **Tailscale Serve** or **Cloudflare Quick Tunnel**.
+- **Zero-friction composer pill & per-device local-host hiding**: Shows a one-tap composer preview pill when a chat references an HTML file or `localhost` server, always enabled on mobile and toggleable per local host on desktop via one-click hide or Settings → Remote Preview, with EN/KO/JA localization and a cohesive 512×512 plugin icon.

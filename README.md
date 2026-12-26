@@ -13,6 +13,7 @@ Custom plugins monorepo for [Paseo](https://paseo.sh). Each directory under `plu
 | `generative-ui` | [`plugins/generative-ui`](./plugins/generative-ui) | Lets any model provider render visual Generative UI widgets (SVG diagrams, charts, gauges, calculators, sliders, simulators, and live previews) directly inline in chat from `generative-ui` code blocks. Off by default with zero prompt or tool injection when off, configurable in settings, with a composer toggle, a `Generative UI` status pill above the input box (colored icon when on, monochrome when off), and sandboxed `HtmlFrame` rendering. |
 | `usage-sidebar` | [`plugins/usage-sidebar`](./plugins/usage-sidebar) | Shows resident multi-provider usage mini-meters in the sidebar footer with provider SVG icons, progress bars, optional pace markers, reset countdowns beside item names, custom pinned item names, and localized period labels (`5h`, `Weekly`, `Monthly`, `Rolling`). Clicking the header or any meter opens a native modal overview with an optional full-screen dashboard, Used/Remaining % switching, manual refresh, pinning/reordering, inline renaming of pinned items, and hiding/unhiding accounts; localized in EN/KO/JA. |
 | `prompt-suggestions` | [`plugins/prompt-suggestions`](./plugins/prompt-suggestions) | Predicts the user's likely next follow-up prompt when an interactive agent finishes a turn and shows a clickable suggestion pill above the composer. Press `Tab` or click the pill to fill and focus the composer; hides while typing, returns when cleared, and is customizable in Settings → Shortcuts. Uses Paseo's hidden `background: true, autoArchive: true` helper agent with automatic fastest-model selection or a chosen `provider/model`, detects Korean/Japanese/English from the latest user turn and prompts natively in that language, and includes EN/KO/JA localization. |
+| `remote-preview` | [`plugins/remote-preview`](./plugins/remote-preview) | Previews `.html`/`.htm` files in a bundled HTML file viewer with inlined images, CSS, fonts, and local JS plus a runtime dynamic asset bridge, and opens any host HTML path or `localhost` server in a workspace panel via private Tailscale Serve or Cloudflare Quick Tunnel. Shows a one-tap composer preview pill when a chat references an HTML file or local server, with per-device local-host hiding and EN/KO/JA localization. |
 
 With Section Sidebar and Split View enabled, Section Sidebar adds **Open in split view** to workspace and standalone session rows. Each plugin can be installed and used independently.
 
@@ -33,6 +34,7 @@ Paste the source string for any plugin you want:
 - `git:sekkamoyou/paseo-custom:plugins/generative-ui`
 - `git:sekkamoyou/paseo-custom:plugins/usage-sidebar`
 - `git:sekkamoyou/paseo-custom:plugins/prompt-suggestions`
+- `git:sekkamoyou/paseo-custom:plugins/remote-preview`
 
 ### Install from CLI (GitHub)
 
@@ -51,6 +53,9 @@ paseo plugin enable usage-sidebar
 
 paseo plugin add git:sekkamoyou/paseo-custom:plugins/prompt-suggestions
 paseo plugin enable prompt-suggestions
+
+paseo plugin add git:sekkamoyou/paseo-custom:plugins/remote-preview
+paseo plugin enable remote-preview
 ```
 
 ### Install from a local clone
@@ -70,6 +75,9 @@ paseo plugin enable usage-sidebar
 
 paseo plugin add /path/to/paseo-custom/plugins/prompt-suggestions
 paseo plugin enable prompt-suggestions
+
+paseo plugin add /path/to/paseo-custom/plugins/remote-preview
+paseo plugin enable remote-preview
 ```
 
 After enabling `section-sidebar`, select **Section Sidebar** (**섹션 사이드바** / **セクションサイドバー**) in **Settings → Sidebar → Sidebar view**. After enabling `generative-ui`, Generative UI is **OFF by default**. Turn it on per chat with the **Generative UI** toggle in the composer or by clicking the **Generative UI** pill above the input box, or enable **Enable Generative UI by default** in **Settings → Plugins → Generative UI**.
@@ -85,6 +93,7 @@ paseo plugin update split-view
 paseo plugin update generative-ui
 paseo plugin update usage-sidebar
 paseo plugin update prompt-suggestions
+paseo plugin update remote-preview
 ```
 
 Local directory installs are updated directly with `paseo plugin reload <plugin-id>`. See [CHANGELOG.md](./CHANGELOG.md) for release history.
