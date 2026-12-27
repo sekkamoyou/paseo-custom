@@ -122,6 +122,9 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 
 ## `git-tree`
 
+### `0.1.1` (2026-12-28)
+- **Opt-in Explorer auto-open for Git workspaces**: Added an off-by-default setting (`autoPinInExplorer`) that automatically pins the **Git Tree** tab in the background when the Explorer side panel opens on workspaces containing a Git repository (including nested repositories via lightweight `git.tree.has_repo` detection), while remembering manually closed tabs per device with a reset action in Settings.
+
 ### `0.1.0` (2026-12-27)
 - **Read-only Git Tree & Commit Graph side panel**: Adds a workspace panel for Paseo's Explorer side panel and main workspace tabs (`locations: ["explorer", "workspace"]`) with a seamless SVG commit/branch graph, HEAD/branch/tag/stash ref badges, working-tree status summary, search (hash/author/subject, Android IME safe), pagination, and Command Center shortcut.
 - **Hierarchical branch & worktree filter tree**: Includes quick All / HEAD scope filters plus an expandable drawer grouping local and remote branches by `/` folders (with ahead/behind counts), worktrees, tags, and stashes, plus automatic nested Git repository discovery (depth 2, multi-repo switcher) for non-git root workspaces.
