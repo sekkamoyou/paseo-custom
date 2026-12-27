@@ -5,6 +5,9 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 
 ## `section-sidebar`
 
+### `0.6.5` (2026-12-27)
+- **Exclude subagent workspaces from Active sessions**: Keep nested and subagent-only workspaces out of the pinned Active sessions list and status filter counts across all statuses while preserving their collapsible nested rows and activity badge underneath their parent workspace.
+
 ### `0.6.4` (2026-12-27)
 - **Projectless workspace crash fix (Android / Paseo 0.22.4+)**: Guarded nullable `workspace.project` and `agent.workspace` references across sidebar grouping, project icons, and workspace badges so `managed` / projectless workspaces no longer throw `TypeError: Cannot read property 'key' of null`, and grouped truly root-level projectless workspaces into a single per-host **No project** group.
 - **Collapsible nested subagent workspaces**: Displays subagent workspaces directly beneath their parent workspace row as an indented, collapsible list with per-device persisted collapse state, a child-count / running-activity toggle badge, and automatic expansion while searching (while leaving regular worktree workspaces at the top level).
@@ -116,3 +119,10 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 - **Bundled HTML file viewer & dynamic asset bridge**: Adds a **Bundled HTML Preview** file panel for `.html`/`.htm` files that inlines local images (`<img>`, `srcset`, CSS `url()`, `file://`, root-relative paths, favicons, SVG `<image>`), CSS (`@import`), fonts, and local JS, plus a runtime dynamic asset bridge (`preview.html.asset`) that streams JS-loaded images and `fetch()` assets on demand over Paseo RPC with live loading badges and error reporting.
 - **Remote Preview workspace panel & tunnels**: Adds a workspace panel for opening any host `.html` path (with bare-filename auto-lookup across recent chats, workspace subfolders, and temp directories), auto-detecting recent chat/tool HTML & `localhost` links, and exposing local ports or static folders via private **Tailscale Serve** or **Cloudflare Quick Tunnel**.
 - **Zero-friction composer pill & per-device local-host hiding**: Shows a one-tap composer preview pill when a chat references an HTML file or `localhost` server, always enabled on mobile and toggleable per local host on desktop via one-click hide or Settings → Remote Preview, with EN/KO/JA localization and a cohesive 512×512 plugin icon.
+
+## `git-tree`
+
+### `0.1.0` (2026-12-27)
+- **Read-only Git Tree & Commit Graph side panel**: Adds a workspace panel for Paseo's Explorer side panel and main workspace tabs (`locations: ["explorer", "workspace"]`) with a seamless SVG commit/branch graph, HEAD/branch/tag/stash ref badges, working-tree status summary, search (hash/author/subject, Android IME safe), pagination, and Command Center shortcut.
+- **Hierarchical branch & worktree filter tree**: Includes quick All / HEAD scope filters plus an expandable drawer grouping local and remote branches by `/` folders (with ahead/behind counts), worktrees, tags, and stashes, plus automatic nested Git repository discovery (depth 2, multi-repo switcher) for non-git root workspaces.
+- **Commit detail & inline unified diff inspector**: Clicking any commit shows full message, hash copy, clickable parent hashes, changed files (`A`/`M`/`D`/`R`, `+/-` stats), and expandable per-file unified diffs, with EN/KO/JA localization, settings, and a cohesive 512×512 plugin icon.

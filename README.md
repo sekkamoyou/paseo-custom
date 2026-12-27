@@ -14,6 +14,7 @@ Custom plugins monorepo for [Paseo](https://paseo.sh). Each directory under `plu
 | `usage-sidebar` | [`plugins/usage-sidebar`](./plugins/usage-sidebar) | Shows resident multi-provider usage mini-meters in the sidebar footer with provider SVG icons, progress bars, optional pace markers, reset countdowns beside item names, custom pinned item names, and localized period labels (`5h`, `Weekly`, `Monthly`, `Rolling`). Clicking the header or any meter opens a native modal overview with an optional full-screen dashboard, Used/Remaining % switching, manual refresh, pinning/reordering, inline renaming of pinned items, and hiding/unhiding accounts; localized in EN/KO/JA. |
 | `prompt-suggestions` | [`plugins/prompt-suggestions`](./plugins/prompt-suggestions) | Predicts the user's likely next follow-up prompt when an interactive agent finishes a turn and shows a clickable suggestion pill above the composer. Press `Tab` or click the pill to fill and focus the composer; hides while typing, returns when cleared, and is customizable in Settings → Shortcuts. Uses Paseo's hidden `background: true, autoArchive: true` helper agent with automatic fastest-model selection or a chosen `provider/model`, detects Korean/Japanese/English from the latest user turn and prompts natively in that language, and includes EN/KO/JA localization. |
 | `remote-preview` | [`plugins/remote-preview`](./plugins/remote-preview) | Previews `.html`/`.htm` files in a bundled HTML file viewer with inlined images, CSS, fonts, and local JS plus a runtime dynamic asset bridge, and opens any host HTML path or `localhost` server in a workspace panel via private Tailscale Serve or Cloudflare Quick Tunnel. Shows a one-tap composer preview pill when a chat references an HTML file or local server, with per-device local-host hiding and EN/KO/JA localization. |
+| `git-tree` | [`plugins/git-tree`](./plugins/git-tree) | Read-only Git history panel for Explorer and workspace tabs with a seamless SVG commit graph, branch/worktree/tag/stash drawer, working-tree status summary, hash/author/message search, commit detail with inline file diffs, automatic nested repository discovery, and EN/KO/JA localization. |
 
 With Section Sidebar and Split View enabled, Section Sidebar adds **Open in split view** to workspace and standalone session rows. Each plugin can be installed and used independently.
 
@@ -35,6 +36,7 @@ Paste the source string for any plugin you want:
 - `git:sekkamoyou/paseo-custom:plugins/usage-sidebar`
 - `git:sekkamoyou/paseo-custom:plugins/prompt-suggestions`
 - `git:sekkamoyou/paseo-custom:plugins/remote-preview`
+- `git:sekkamoyou/paseo-custom:plugins/git-tree`
 
 ### Install from CLI (GitHub)
 
@@ -56,6 +58,9 @@ paseo plugin enable prompt-suggestions
 
 paseo plugin add git:sekkamoyou/paseo-custom:plugins/remote-preview
 paseo plugin enable remote-preview
+
+paseo plugin add git:sekkamoyou/paseo-custom:plugins/git-tree
+paseo plugin enable git-tree
 ```
 
 ### Install from a local clone
@@ -78,6 +83,9 @@ paseo plugin enable prompt-suggestions
 
 paseo plugin add /path/to/paseo-custom/plugins/remote-preview
 paseo plugin enable remote-preview
+
+paseo plugin add /path/to/paseo-custom/plugins/git-tree
+paseo plugin enable git-tree
 ```
 
 After enabling `section-sidebar`, select **Section Sidebar** (**섹션 사이드바** / **セクションサイドバー**) in **Settings → Sidebar → Sidebar view**. After enabling `generative-ui`, Generative UI is **OFF by default**. Turn it on per chat with the **Generative UI** toggle in the composer or by clicking the **Generative UI** pill above the input box, or enable **Enable Generative UI by default** in **Settings → Plugins → Generative UI**.
@@ -94,6 +102,7 @@ paseo plugin update generative-ui
 paseo plugin update usage-sidebar
 paseo plugin update prompt-suggestions
 paseo plugin update remote-preview
+paseo plugin update git-tree
 ```
 
 Local directory installs are updated directly with `paseo plugin reload <plugin-id>`. See [CHANGELOG.md](./CHANGELOG.md) for release history.
