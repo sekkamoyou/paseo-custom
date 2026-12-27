@@ -1,0 +1,9 @@
+{
+  "id": "git-tree",
+  "name": "Git Tree",
+  "icon": "assets/icon.png",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.21.3"
+  }
+}
