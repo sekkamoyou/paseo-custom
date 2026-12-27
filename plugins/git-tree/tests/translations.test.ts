@@ -157,6 +157,9 @@ describe("git-tree i18n", () => {
         resolveFor(locale, "settings.invalidRange", { min: 25, max: 500 }),
       ).toContain("500");
       expect(
+        resolveFor(locale, "settings.resetDismissedHint", { count: 2 }),
+      ).toContain("2");
+      expect(
         resolveFor(locale, "time.minutes", { count: 5 }),
       ).toContain("5");
     }
@@ -205,6 +208,32 @@ describe("git-tree i18n", () => {
     );
     expect(resolveFor("ja", "repo.chipA11y", { name: "repo-b" })).toBe(
       "repo-b リポジトリに切り替え",
+    );
+  });
+
+  test("resolves Explorer auto-pin setting labels in every locale", () => {
+    expect(resolveFor("en", "settings.autoPinLabel")).toBe(
+      "Auto-open in Explorer side panel",
+    );
+    expect(resolveFor("ko", "settings.autoPinLabel")).toBe(
+      "탐색기 사이드 패널에 자동 열기",
+    );
+    expect(resolveFor("ja", "settings.autoPinLabel")).toBe(
+      "エクスプローラーサイドパネルで自動的に開く",
+    );
+
+    expect(resolveFor("en", "settings.autoPinHint")).toContain(
+      "nested repos",
+    );
+    expect(resolveFor("ko", "settings.autoPinHint")).toContain("중첩 저장소");
+    expect(resolveFor("ja", "settings.autoPinHint")).toContain(
+      "ネストされたリポジトリ",
+    );
+
+    expect(resolveFor("en", "settings.resetDismissedAction")).toBe("Reset");
+    expect(resolveFor("ko", "settings.resetDismissedAction")).toBe("초기화");
+    expect(resolveFor("ja", "settings.resetDismissedAction")).toBe(
+      "リセット",
     );
   });
 

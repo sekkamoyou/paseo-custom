@@ -20,6 +20,8 @@ import {
   GitTreeSettingsSchema,
   gitTreeCommitDetailRpc,
   gitTreeCommitFileDiffRpc,
+  gitTreeExplorerDeviceSettings,
+  gitTreeHasRepoRpc,
   gitTreeOverviewRpc,
   gitTreeSettings,
   type GitTreeSettingsValues,
@@ -28,6 +30,7 @@ import {
   DIFF_MAX_BYTES,
   DIFF_MAX_LINES,
   capDiffOutput,
+  checkHasGitRepo,
   discoverNestedGitRepos,
   getCommitDetail,
   getCommitFileDiff,
@@ -286,7 +289,12 @@ describe("contracts and settings", () => {
       showRemoteBranches: true,
       showTags: true,
       showStashes: true,
+      autoPinInExplorer: false,
     });
+    expect(GitTreeSettingsSchema.parse({}).autoPinInExplorer).toBe(false);
+    expect(
+      GitTreeSettingsSchema.safeParse({ autoPinInExplorer: true }).success,
+    ).toBe(true);
     expect(
       GitTreeSettingsSchema.safeParse({ defaultCommitLimit: 24 }).success,
     ).toBe(false);
@@ -302,12 +310,27 @@ describe("contracts and settings", () => {
     expect(gitTreeSettings.id).toBe("git-tree");
     expect(gitTreeSettings.scope).toBe("host");
     expect(gitTreeSettings.version).toBe(1);
+
+    expect(gitTreeExplorerDeviceSettings.id).toBe(
+      "git-tree-explorer-device",
+    );
+    expect(gitTreeExplorerDeviceSettings.scope).toBe("device");
+    expect(gitTreeExplorerDeviceSettings.version).toBe(1);
+    expect(gitTreeExplorerDeviceSettings.schema.parse({})).toEqual({
+      dismissedWorkspaceIds: [],
+    });
+    expect(
+      gitTreeExplorerDeviceSettings.schema.parse({
+        dismissedWorkspaceIds: ["ws-a", "ws-b"],
+      }),
+    ).toEqual({ dismissedWorkspaceIds: ["ws-a", "ws-b"] });
   });
 
   test("RPC names and hashes/ref filters are validated before reaching git", () => {
     expect(gitTreeOverviewRpc.name).toBe("git.tree.overview");
     expect(gitTreeCommitDetailRpc.name).toBe("git.tree.commit_detail");
     expect(gitTreeCommitFileDiffRpc.name).toBe("git.tree.commit_file_diff");
+    expect(gitTreeHasRepoRpc.name).toBe("git.tree.has_repo");
 
     expect(
       GitTreeOverviewInputSchema.safeParse({ directory: "/repo" }).success,
@@ -1237,6 +1260,51 @@ describe("git.tree.commit_file_diff", () => {
         { paseo },
       ),
     ).rejects.toThrow("Invalid ref filter");
+  });
+});
+
+describe("checkHasGitRepo", () => {
+  test("detects a git repository root", async () => {
+    const result = await checkHasGitRepo({ directory: repoDir }, { paseo });
+    expect(result).toEqual({
+      hasRepo: true,
+      repoRoot: await realpath(repoDir),
+    });
+  });
+
+  test("detects a nested repository inside a non-git workspace", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "git-tree-hasrepo-"));
+    try {
+      const subapp = path.join(root, "subapp");
+      await createGitRepo(subapp);
+      await commitFile(subapp, "readme.txt", "hello\n", "nested commit");
+      const rootReal = await realpath(root);
+      const expected = {
+        hasRepo: true,
+        repoRoot: path.join(rootReal, "subapp"),
+      };
+      expect(
+        await checkHasGitRepo({ directory: root }, { paseo }),
+      ).toEqual(expected);
+      expect(
+        await checkHasGitRepo(
+          { workspaceId: "ws-root" },
+          { paseo: createFakePaseo({ "ws-root": root }) },
+        ),
+      ).toEqual(expected);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("returns false for non-git directories without nested repositories", async () => {
+    expect(
+      await checkHasGitRepo({ directory: nonGitDir }, { paseo }),
+    ).toEqual({ hasRepo: false, repoRoot: null });
+    expect(await checkHasGitRepo({}, { paseo })).toEqual({
+      hasRepo: false,
+      repoRoot: null,
+    });
   });
 });
 

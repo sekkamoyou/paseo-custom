@@ -120,6 +120,14 @@ export const messages = defineTranslations({
           "List stashes so you can open their commit details.",
         save: "Save",
         saveA11y: "Save {{label}}",
+        sectionExplorer: "Explorer",
+        autoPinLabel: "Auto-open in Explorer side panel",
+        autoPinHint:
+          "When enabled, opening the Explorer side panel automatically adds the Git Tree tab in the background only on workspaces containing a Git repository, including nested repos. Manually closed tabs stay closed.",
+        resetDismissedLabel: "Dismissed workspaces",
+        resetDismissedHint:
+          "{{count}} workspaces where you manually closed the Git Tree tab.",
+        resetDismissedAction: "Reset",
         sectionAbout: "About",
         aboutReadOnlyLabel: "Read-only Git",
         aboutReadOnlyHint:
@@ -260,6 +268,14 @@ export const messages = defineTranslations({
           "스태시를 나열해 커밋 상세를 바로 열 수 있게 합니다.",
         save: "저장",
         saveA11y: "{{label}} 저장",
+        sectionExplorer: "탐색기",
+        autoPinLabel: "탐색기 사이드 패널에 자동 열기",
+        autoPinHint:
+          "켜면 탐색기 사이드 패널을 열 때 Git 저장소(중첩 저장소 포함)가 있는 작업 공간에서만 Git Tree 탭을 백그라운드로 자동 추가합니다. 직접 닫은 탭은 다시 열지 않습니다.",
+        resetDismissedLabel: "숨긴 작업 공간",
+        resetDismissedHint:
+          "Git Tree 탭을 직접 닫은 작업 공간 {{count}}개.",
+        resetDismissedAction: "초기화",
         sectionAbout: "정보",
         aboutReadOnlyLabel: "읽기 전용 Git",
         aboutReadOnlyHint:
@@ -400,6 +416,14 @@ export const messages = defineTranslations({
           "スタッシュを一覧表示し、コミットの詳細を直接開けるようにします。",
         save: "保存",
         saveA11y: "{{label}} を保存",
+        sectionExplorer: "エクスプローラー",
+        autoPinLabel: "エクスプローラーサイドパネルで自動的に開く",
+        autoPinHint:
+          "有効にすると、エクスプローラーサイドパネルを開いたときに、Git リポジトリ（ネストされたリポジトリを含む）があるワークスペースでのみ Git Tree タブをバックグラウンドで自動追加します。手動で閉じたタブは再度開きません。",
+        resetDismissedLabel: "非表示にしたワークスペース",
+        resetDismissedHint:
+          "Git Tree タブを手動で閉じたワークスペース {{count}} 件。",
+        resetDismissedAction: "リセット",
         sectionAbout: "概要",
         aboutReadOnlyLabel: "読み取り専用 Git",
         aboutReadOnlyHint:

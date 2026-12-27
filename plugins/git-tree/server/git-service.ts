@@ -12,6 +12,7 @@ import {
   type GitCommitFileDiff,
   type GitCommitFileDiffInput,
   type GitCommitDetailInput,
+  type GitTreeHasRepoResult,
   type GitStash,
   type GitTag,
   type GitTreeOverview,
@@ -597,6 +598,33 @@ export async function getGitTreeOverview(
     discoveredRepos,
     activeRepoRelativePath,
   };
+}
+
+/**
+ * Fast repository-presence check used by the Explorer auto-pin watcher. Checks the directory
+ * itself first and otherwise stops after discovering the first nested repository (depth 2).
+ */
+export async function checkHasGitRepo(
+  input: { workspaceId?: string; directory?: string },
+  options: GitServiceOptions,
+): Promise<GitTreeHasRepoResult> {
+  const targetDirectory = await resolveTargetDirectory(input, options.paseo);
+  if (!targetDirectory) return { hasRepo: false, repoRoot: null };
+
+  const topLevel = await runGit(targetDirectory, [
+    "rev-parse",
+    "--show-toplevel",
+  ]);
+  if (topLevel.ok) {
+    const repoRoot = topLevel.stdout.trim();
+    if (repoRoot) return { hasRepo: true, repoRoot };
+  }
+
+  const nested = await discoverNestedGitRepos(targetDirectory, 2, 1);
+  if (nested.length > 0) {
+    return { hasRepo: true, repoRoot: nested[0]!.path };
+  }
+  return { hasRepo: false, repoRoot: null };
 }
 
 async function resolveRepositoryRoot(

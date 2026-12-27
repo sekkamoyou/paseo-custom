@@ -8,6 +8,8 @@ export const GitTreeSettingsSchema = z.object({
   showRemoteBranches: z.boolean().default(true),
   showTags: z.boolean().default(true),
   showStashes: z.boolean().default(true),
+  /** Automatically add the Git Tree tab to the background Explorer side panel. */
+  autoPinInExplorer: z.boolean().default(false),
 });
 
 export type GitTreeSettingsValues = z.infer<typeof GitTreeSettingsSchema>;
@@ -17,6 +19,7 @@ export const DEFAULT_GIT_TREE_SETTINGS: GitTreeSettingsValues = {
   showRemoteBranches: true,
   showTags: true,
   showStashes: true,
+  autoPinInExplorer: false,
 };
 
 export const gitTreeSettings = defineSettings({
@@ -24,6 +27,26 @@ export const gitTreeSettings = defineSettings({
   scope: "host",
   version: 1,
   schema: GitTreeSettingsSchema,
+});
+
+export const GitTreeExplorerDeviceSettingsSchema = z.object({
+  dismissedWorkspaceIds: z.array(z.string()).default([]),
+});
+
+export type GitTreeExplorerDeviceSettingsValues = z.infer<
+  typeof GitTreeExplorerDeviceSettingsSchema
+>;
+
+export const DEFAULT_GIT_TREE_EXPLORER_DEVICE_SETTINGS: GitTreeExplorerDeviceSettingsValues =
+  {
+    dismissedWorkspaceIds: [],
+  };
+
+export const gitTreeExplorerDeviceSettings = defineSettings({
+  id: "git-tree-explorer-device",
+  scope: "device",
+  version: 1,
+  schema: GitTreeExplorerDeviceSettingsSchema,
 });
 
 export const GitTreeScopeSchema = z.enum(["all", "head", "ref"]);
@@ -234,4 +257,19 @@ export const gitTreeCommitFileDiffRpc = defineRpc({
   name: "git.tree.commit_file_diff",
   input: GitCommitFileDiffInputSchema,
   output: GitCommitFileDiffSchema,
+});
+
+export const GitTreeHasRepoResultSchema = z.object({
+  hasRepo: z.boolean(),
+  repoRoot: z.string().nullable(),
+});
+export type GitTreeHasRepoResult = z.infer<typeof GitTreeHasRepoResultSchema>;
+
+export const gitTreeHasRepoRpc = defineRpc({
+  name: "git.tree.has_repo",
+  input: z.object({
+    workspaceId: z.string().min(1).optional(),
+    directory: z.string().min(1).optional(),
+  }),
+  output: GitTreeHasRepoResultSchema,
 });

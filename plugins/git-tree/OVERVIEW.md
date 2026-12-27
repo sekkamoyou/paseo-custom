@@ -54,6 +54,7 @@ In **Settings → Plugins → Git Tree** (host scope, version 1):
 - **Show remote branches** — include remote-tracking branches in the refs tree and all-refs scope (on by default).
 - **Show tags** — show tags in the refs tree and as commit badges (on by default).
 - **Show stashes** — list stashes so their commit details can be opened (on by default).
+- **Auto-open in Explorer side panel** — off by default (opt-in): opening the Explorer side panel automatically adds the Git Tree tab in the background only on workspaces containing a Git repository, including nested repositories. Manually closed tabs are remembered per device and can be reset from this screen.
 
 All UI strings are localized in English, Korean, and Japanese.
 

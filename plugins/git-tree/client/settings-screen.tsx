@@ -4,6 +4,7 @@ import { useSettings, useTranslation } from "@getpaseo/plugin/client";
 import {
   Loading,
   ScrollView,
+  SettingsAction,
   SettingsCard,
   SettingsRow,
   SettingsSection,
@@ -16,6 +17,7 @@ import type { TextInput as NativeTextInput } from "react-native";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import {
   DEFAULT_GIT_TREE_SETTINGS,
+  gitTreeExplorerDeviceSettings,
   gitTreeSettings,
   type GitTreeSettingsValues,
 } from "../shared/contracts";
@@ -171,6 +173,7 @@ export function GitTreeSettingsScreen({
   const { t } = useTranslation(messages);
   const toast = useToast();
   const settings = useSettings(gitTreeSettings);
+  const deviceSettings = useSettings(gitTreeExplorerDeviceSettings);
 
   if (settings.status === "loading") {
     return <Loading />;
@@ -181,6 +184,14 @@ export function GitTreeSettingsScreen({
       ? settings.values
       : DEFAULT_GIT_TREE_SETTINGS;
   const canSave = settings.status === "ready" && !settings.saving;
+  const dismissedWorkspaceIds =
+    deviceSettings.status === "ready"
+      ? deviceSettings.values.dismissedWorkspaceIds
+      : [];
+  const canResetDismissed =
+    deviceSettings.status === "ready" &&
+    !deviceSettings.saving &&
+    dismissedWorkspaceIds.length > 0;
 
   async function saveSettings(
     next: GitTreeSettingsValues,
@@ -200,6 +211,26 @@ export function GitTreeSettingsScreen({
       durationMs: 1600,
     });
     return true;
+  }
+
+  async function resetDismissedWorkspaces(): Promise<void> {
+    if (deviceSettings.status !== "ready") {
+      toast.error(t("toast.loadingSettings"));
+      return;
+    }
+    const saved = await deviceSettings.save(
+      { dismissedWorkspaceIds: [] },
+      deviceSettings.revision,
+    );
+    if (!saved) {
+      await deviceSettings.reload();
+      toast.error(t("toast.saveFailed"));
+      return;
+    }
+    toast.show(t("toast.saved"), {
+      variant: "success",
+      durationMs: 1600,
+    });
   }
 
   return (
@@ -283,6 +314,33 @@ export function GitTreeSettingsScreen({
               void saveSettings({ ...values, showStashes: next });
             }}
           />
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title={t("settings.sectionExplorer")}>
+        <SettingsCard>
+          <SettingsSwitch
+            label={t("settings.autoPinLabel")}
+            hint={t("settings.autoPinHint")}
+            value={values.autoPinInExplorer}
+            disabled={!canSave}
+            onValueChange={(next) => {
+              void saveSettings({ ...values, autoPinInExplorer: next });
+            }}
+          />
+          {dismissedWorkspaceIds.length > 0 ? (
+            <SettingsAction
+              label={t("settings.resetDismissedLabel")}
+              hint={t("settings.resetDismissedHint", {
+                count: dismissedWorkspaceIds.length,
+              })}
+              actionLabel={t("settings.resetDismissedAction")}
+              disabled={!canResetDismissed}
+              onPress={() => {
+                void resetDismissedWorkspaces();
+              }}
+            />
+          ) : null}
         </SettingsCard>
       </SettingsSection>
 

@@ -4,11 +4,13 @@ import {
   GitTreeSettingsSchema,
   gitTreeCommitDetailRpc,
   gitTreeCommitFileDiffRpc,
+  gitTreeHasRepoRpc,
   gitTreeOverviewRpc,
   gitTreeSettings,
   type GitTreeSettingsValues,
 } from "./shared/contracts";
 import {
+  checkHasGitRepo,
   getCommitDetail,
   getCommitFileDiff,
   getGitTreeOverview,
@@ -52,6 +54,10 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(gitTreeCommitFileDiffRpc, (input, context) =>
     getCommitFileDiff(input, { paseo: context.paseo }),
+  );
+
+  server.handle(gitTreeHasRepoRpc, (input, context) =>
+    checkHasGitRepo(input, { paseo: context.paseo }),
   );
 
   return async () => {

@@ -1,4 +1,5 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { GitTreeExplorerAutoPin } from "./client/explorer-auto-pin";
 import { createGitTreePanel } from "./client/git-tree-panel";
 import { messages } from "./client/i18n";
 import { GitTreeSettingsScreen } from "./client/settings-screen";
@@ -34,6 +35,11 @@ export default function contribute(client: PluginClientContext) {
           // The workspace may not be available on this client yet.
         }
       },
+    }),
+    client.addComposerPillItem({
+      id: "git-tree-explorer-auto-pin",
+      title: messages.message("plugin.title"),
+      Component: GitTreeExplorerAutoPin,
     }),
     client.addSettingsScreen({
       id: SETTINGS_SCREEN_ID,
