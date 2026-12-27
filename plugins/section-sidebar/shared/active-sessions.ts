@@ -83,12 +83,36 @@ const ACTIVE_WORKSPACE_INDICATORS = new Set([
 ]);
 
 export function isActiveOrAttentionWorkspace(
-  workspace: Pick<PluginWorkspaceSnapshot, "background" | "indicator">,
+  workspace: {
+    readonly background?: boolean;
+    readonly indicator: string;
+  },
 ): boolean {
   return (
     !workspace.background &&
     ACTIVE_WORKSPACE_INDICATORS.has(workspace.indicator as string)
   );
+}
+
+export function isActiveSessionWorkspace(
+  workspace: {
+    readonly ref: { readonly key: string };
+    readonly background?: boolean;
+    readonly indicator: string;
+    readonly parentAgent?: unknown | null;
+  },
+  excludedSubagentWorkspaceKeys?: ReadonlySet<string>,
+): boolean {
+  if (!isActiveOrAttentionWorkspace(workspace)) {
+    return false;
+  }
+  if (workspace.parentAgent != null) {
+    return false;
+  }
+  if (excludedSubagentWorkspaceKeys?.has(workspace.ref.key)) {
+    return false;
+  }
+  return true;
 }
 
 export function isActiveOrAttentionAgent(

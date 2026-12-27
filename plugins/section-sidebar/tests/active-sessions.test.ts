@@ -8,6 +8,7 @@ import {
   getOnlineHostIdSet,
   isActiveOrAttentionAgent,
   isActiveOrAttentionWorkspace,
+  isActiveSessionWorkspace,
   isHostOnline,
   resolveActiveStatusFilter,
   summarizeActiveIndicators,
@@ -178,6 +179,86 @@ describe("isActiveOrAttentionWorkspace", () => {
     expect(
       isActiveOrAttentionWorkspace(
         workspace({ indicator: "running", background: true }),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("isActiveSessionWorkspace", () => {
+  const activeIndicators = ["running", "needs_input", "failed", "attention"];
+
+  test("includes normal workspaces and regular user worktrees across all active statuses", () => {
+    for (const indicator of activeIndicators) {
+      expect(
+        isActiveSessionWorkspace(
+          workspace({
+            indicator,
+            ref: { key: "wks_regular" },
+            parentAgent: null,
+          }),
+        ),
+      ).toBe(true);
+      expect(
+        isActiveSessionWorkspace(
+          workspace({
+            indicator,
+            ref: { key: "wks_worktree" },
+            parentAgent: null,
+          }),
+          new Set(["wks_other"]),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  test("excludes workspaces that have a parent agent", () => {
+    for (const indicator of activeIndicators) {
+      expect(
+        isActiveSessionWorkspace(
+          workspace({
+            indicator,
+            ref: { key: "wks_child" },
+            parentAgent: { key: "agent_parent" },
+          }),
+          new Set(),
+        ),
+      ).toBe(false);
+    }
+  });
+
+  test("excludes workspaces listed as subagent-only", () => {
+    for (const indicator of activeIndicators) {
+      expect(
+        isActiveSessionWorkspace(
+          workspace({
+            indicator,
+            ref: { key: "wks_subagent" },
+            parentAgent: null,
+          }),
+          new Set(["wks_subagent"]),
+        ),
+      ).toBe(false);
+    }
+  });
+
+  test("excludes inactive and background workspaces", () => {
+    expect(
+      isActiveSessionWorkspace(
+        workspace({
+          indicator: "done",
+          ref: { key: "wks_done" },
+          parentAgent: null,
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isActiveSessionWorkspace(
+        workspace({
+          indicator: "running",
+          background: true,
+          ref: { key: "wks_background" },
+          parentAgent: null,
+        }),
       ),
     ).toBe(false);
   });

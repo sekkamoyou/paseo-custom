@@ -64,7 +64,7 @@ import {
   compareActiveWorkspaces,
   getOnlineHostIdSet,
   isActiveOrAttentionAgent,
-  isActiveOrAttentionWorkspace,
+  isActiveSessionWorkspace,
   isHostOnline,
   resolveActiveStatusFilter,
   summarizeActiveIndicators,
@@ -3340,41 +3340,6 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
       },
       [workspaceOriginGroups],
     );
-    const matchesActiveWorkspace = useCallback(
-      (workspace: PluginWorkspaceSnapshot) => {
-        if (!isActiveOrAttentionWorkspace(workspace)) {
-          return false;
-        }
-        if (!isHostOnline(workspace.hostId, onlineHostIds, hosts.length)) {
-          return false;
-        }
-        if (!normalizedQuery) {
-          return true;
-        }
-        const effective = resolveEffectiveWorkspaceProject(
-          workspace,
-          workspaceOriginByKey,
-        );
-        const hostName = hostLabelById.get(workspace.hostId) ?? "";
-        const hay = [
-          workspace.title ?? "",
-          workspace.name,
-          workspace.branch ?? "",
-          effective.displayName,
-          hostName,
-        ]
-          .join(" ")
-          .toLowerCase();
-        return hay.includes(normalizedQuery);
-      },
-      [
-        hostLabelById,
-        hosts.length,
-        normalizedQuery,
-        onlineHostIds,
-        workspaceOriginByKey,
-      ],
-    );
 
     const compareWorkspaceForMode = useCallback(
       (a: PluginWorkspaceSnapshot, b: PluginWorkspaceSnapshot) =>
@@ -3657,6 +3622,60 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
     const nestedChildKeys = nestedWorkspacePartition.nestedChildKeys;
     const childKeysByParentKey =
       nestedWorkspacePartition.childKeysByParentKey;
+    const excludedActiveWorkspaceKeys = useMemo(() => {
+      const set = new Set<string>();
+      for (const key of nestedChildKeys) {
+        set.add(key);
+      }
+      for (const key of subagentWorkspaceKeySet) {
+        if (!rootAgentWorkspaceKeySet.has(key)) {
+          set.add(key);
+        }
+      }
+      return set;
+    }, [
+      nestedChildKeys,
+      subagentWorkspaceKeySet,
+      rootAgentWorkspaceKeySet,
+    ]);
+    const matchesActiveWorkspace = useCallback(
+      (workspace: PluginWorkspaceSnapshot) => {
+        if (
+          !isActiveSessionWorkspace(workspace, excludedActiveWorkspaceKeys)
+        ) {
+          return false;
+        }
+        if (!isHostOnline(workspace.hostId, onlineHostIds, hosts.length)) {
+          return false;
+        }
+        if (!normalizedQuery) {
+          return true;
+        }
+        const effective = resolveEffectiveWorkspaceProject(
+          workspace,
+          workspaceOriginByKey,
+        );
+        const hostName = hostLabelById.get(workspace.hostId) ?? "";
+        const hay = [
+          workspace.title ?? "",
+          workspace.name,
+          workspace.branch ?? "",
+          effective.displayName,
+          hostName,
+        ]
+          .join(" ")
+          .toLowerCase();
+        return hay.includes(normalizedQuery);
+      },
+      [
+        hostLabelById,
+        hosts.length,
+        normalizedQuery,
+        onlineHostIds,
+        workspaceOriginByKey,
+        excludedActiveWorkspaceKeys,
+      ],
+    );
 
     const matchingWorkspaceKeys = useMemo(() => {
       const set = new Set<string>();
@@ -3845,6 +3864,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
       hosts: activeHostFilter,
       where: (agent) =>
         isActiveOrAttentionAgent(agent) &&
+        agent.parentAgent === null &&
         isHostOnline(agent.hostId, onlineHostIds, hosts.length) &&
         !visibleWorkspaceKeySet.has(
           agent.workspace?.key ?? agent.workspaceId ?? agent.id,
