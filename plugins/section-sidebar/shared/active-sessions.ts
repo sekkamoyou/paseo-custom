@@ -82,6 +82,137 @@ const ACTIVE_WORKSPACE_INDICATORS = new Set([
   "running",
 ]);
 
+export const PROMOTABLE_SUBAGENT_INDICATORS: ReadonlySet<ActiveStatusKey> =
+  new Set<ActiveStatusKey>(["needs_input", "running"]);
+
+export interface ActiveDescendantRollup {
+  readonly activeCount: number;
+  readonly runningCount: number;
+  readonly highestIndicator: ActiveStatusKey | null;
+}
+
+function activeIndicatorOrNull(
+  indicator: string | null | undefined,
+): ActiveStatusKey | null {
+  if (!indicator) {
+    return null;
+  }
+  return ACTIVE_WORKSPACE_INDICATORS.has(indicator)
+    ? (indicator as ActiveStatusKey)
+    : null;
+}
+
+function pickHigherPriorityIndicator(
+  a: ActiveStatusKey | null,
+  b: ActiveStatusKey | null,
+): ActiveStatusKey | null {
+  if (a === null) {
+    return b;
+  }
+  if (b === null) {
+    return a;
+  }
+  const aPriority = ACTIVE_INDICATOR_PRIORITY[a] ?? Number.MAX_SAFE_INTEGER;
+  const bPriority = ACTIVE_INDICATOR_PRIORITY[b] ?? Number.MAX_SAFE_INTEGER;
+  return bPriority < aPriority ? b : a;
+}
+
+export function resolveEffectiveActiveIndicator(
+  ownIndicator: string,
+  descendantIndicator?: ActiveStatusKey | null,
+): ActiveStatusKey | null {
+  const ownActive = activeIndicatorOrNull(ownIndicator);
+  if (ownActive !== null) {
+    return ownActive;
+  }
+  if (
+    descendantIndicator &&
+    PROMOTABLE_SUBAGENT_INDICATORS.has(descendantIndicator)
+  ) {
+    return descendantIndicator;
+  }
+  return null;
+}
+
+export function computeActiveDescendantRollup(
+  childKeysByParentKey: ReadonlyMap<string, readonly string[]>,
+  indicatorByWorkspaceKey: ReadonlyMap<string, string>,
+): Map<string, ActiveDescendantRollup> {
+  const memo = new Map<string, ActiveDescendantRollup>();
+  const emptyRollup: ActiveDescendantRollup = {
+    activeCount: 0,
+    runningCount: 0,
+    highestIndicator: null,
+  };
+  const visit = (
+    key: string,
+    stack: Set<string>,
+  ): { rollup: ActiveDescendantRollup; acyclic: boolean } => {
+    const cached = memo.get(key);
+    if (cached) {
+      return { rollup: cached, acyclic: true };
+    }
+    if (stack.has(key)) {
+      return { rollup: emptyRollup, acyclic: false };
+    }
+    stack.add(key);
+    let activeCount = 0;
+    let runningCount = 0;
+    let highestIndicator: ActiveStatusKey | null = null;
+    let acyclic = true;
+
+    for (const childKey of childKeysByParentKey.get(key) ?? []) {
+      if (stack.has(childKey)) {
+        acyclic = false;
+        continue;
+      }
+      const childIndicator = activeIndicatorOrNull(
+        indicatorByWorkspaceKey.get(childKey),
+      );
+      if (childIndicator === "running") {
+        runningCount += 1;
+      }
+      if (
+        childIndicator &&
+        PROMOTABLE_SUBAGENT_INDICATORS.has(childIndicator)
+      ) {
+        activeCount += 1;
+        highestIndicator = pickHigherPriorityIndicator(
+          highestIndicator,
+          childIndicator,
+        );
+      }
+      const childResult = visit(childKey, stack);
+      if (!childResult.acyclic) {
+        acyclic = false;
+      }
+      activeCount += childResult.rollup.activeCount;
+      runningCount += childResult.rollup.runningCount;
+      highestIndicator = pickHigherPriorityIndicator(
+        highestIndicator,
+        childResult.rollup.highestIndicator,
+      );
+    }
+
+    stack.delete(key);
+    const rollup: ActiveDescendantRollup = {
+      activeCount,
+      runningCount,
+      highestIndicator,
+    };
+    if (acyclic) {
+      memo.set(key, rollup);
+    }
+    return { rollup, acyclic };
+  };
+
+  const result = new Map<string, ActiveDescendantRollup>();
+  for (const parentKey of childKeysByParentKey.keys()) {
+    result.set(parentKey, visit(parentKey, new Set()).rollup);
+  }
+  return result;
+}
+
 export function isActiveOrAttentionWorkspace(
   workspace: {
     readonly background?: boolean;
@@ -102,8 +233,9 @@ export function isActiveSessionWorkspace(
     readonly parentAgent?: unknown | null;
   },
   excludedSubagentWorkspaceKeys?: ReadonlySet<string>,
+  descendantActiveIndicatorByParentKey?: ReadonlyMap<string, ActiveStatusKey>,
 ): boolean {
-  if (!isActiveOrAttentionWorkspace(workspace)) {
+  if (workspace.background) {
     return false;
   }
   if (workspace.parentAgent != null) {
@@ -112,7 +244,12 @@ export function isActiveSessionWorkspace(
   if (excludedSubagentWorkspaceKeys?.has(workspace.ref.key)) {
     return false;
   }
-  return true;
+  return (
+    resolveEffectiveActiveIndicator(
+      workspace.indicator,
+      descendantActiveIndicatorByParentKey?.get(workspace.ref.key),
+    ) !== null
+  );
 }
 
 export function isActiveOrAttentionAgent(
@@ -133,15 +270,19 @@ export interface ActiveWorkspaceSortable
   extends Pick<
     PluginWorkspaceSnapshot,
     "indicator" | "title" | "name" | "lastPromptAt" | "createdAt"
-  > {}
+  > {
+  readonly effectiveIndicator?: string | null;
+}
 
 export function compareActiveWorkspaces(
   a: ActiveWorkspaceSortable,
   b: ActiveWorkspaceSortable,
 ): number {
+  const aIndicator = a.effectiveIndicator ?? a.indicator;
+  const bIndicator = b.effectiveIndicator ?? b.indicator;
   const priorityDiff =
-    (ACTIVE_INDICATOR_PRIORITY[a.indicator] ?? Number.MAX_SAFE_INTEGER) -
-    (ACTIVE_INDICATOR_PRIORITY[b.indicator] ?? Number.MAX_SAFE_INTEGER);
+    (ACTIVE_INDICATOR_PRIORITY[aIndicator] ?? Number.MAX_SAFE_INTEGER) -
+    (ACTIVE_INDICATOR_PRIORITY[bIndicator] ?? Number.MAX_SAFE_INTEGER);
   if (priorityDiff !== 0) {
     return priorityDiff;
   }

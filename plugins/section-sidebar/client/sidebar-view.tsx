@@ -62,11 +62,13 @@ import {
   type ActiveStatusKey,
   classifyActiveAgentStatus,
   compareActiveWorkspaces,
+  computeActiveDescendantRollup,
   getOnlineHostIdSet,
   isActiveOrAttentionAgent,
   isActiveSessionWorkspace,
   isHostOnline,
   resolveActiveStatusFilter,
+  resolveEffectiveActiveIndicator,
   summarizeActiveIndicators,
 } from "../shared/active-sessions";
 import {
@@ -868,14 +870,17 @@ function WorkspaceLeadingIcon({
   workspace,
   primaryAgentRef,
   theme,
+  indicatorOverride,
 }: {
   workspace: PluginWorkspaceSnapshot;
   primaryAgentRef: AgentRef | null;
   theme: PluginTheme;
+  indicatorOverride?: string;
 }) {
   const primaryAgent = useAgent(primaryAgentRef ?? workspace.ref.key);
   const agent = primaryAgentRef ? primaryAgent : null;
-  const indicatorColor = getIndicatorColor(workspace.indicator, theme);
+  const displayIndicator = indicatorOverride ?? (workspace.indicator as string);
+  const indicatorColor = getIndicatorColor(displayIndicator, theme);
 
   if (agent) {
     return (
@@ -886,14 +891,14 @@ function WorkspaceLeadingIcon({
           size={14}
           color={theme.colors.foregroundMuted}
         />
-        {workspace.indicator === "running" ? (
+        {displayIndicator === "running" ? (
           <PulsingDot
             size={7}
             color={indicatorColor}
             borderColor={theme.colors.surface0}
             style={styles.statusOverlayDot}
           />
-        ) : workspace.indicator !== "done" ? (
+        ) : displayIndicator !== "done" ? (
           <View
             style={[
               styles.statusOverlayDot,
@@ -908,7 +913,7 @@ function WorkspaceLeadingIcon({
     );
   }
 
-  switch (workspace.indicator as string) {
+  switch (displayIndicator) {
     case "needs_input":
       return (
         <View style={styles.leadingIconSlot}>
@@ -988,6 +993,8 @@ interface ActiveWorkspaceRowProps {
   isActive: boolean;
   hostLabel?: string | null;
   fallbackProjectName?: string | null;
+  effectiveIndicator?: ActiveStatusKey | null;
+  activeSubagentCount?: number;
   onPress(ref: WorkspaceRef): void;
   onEdit(workspace: PluginWorkspaceSnapshot): void;
   onOpenInSplit?: OpenWorkspaceInSplit;
@@ -1001,6 +1008,8 @@ function ActiveWorkspaceRow({
   isActive,
   hostLabel,
   fallbackProjectName,
+  effectiveIndicator,
+  activeSubagentCount = 0,
   onPress,
   onEdit,
   onOpenInSplit,
@@ -1015,18 +1024,22 @@ function ActiveWorkspaceRow({
 
   const label = workspace.title?.trim() || workspace.name;
   const indicator = workspace.indicator as string;
-  const indicatorColor = getIndicatorColor(workspace.indicator, theme);
+  const displayIndicator = effectiveIndicator ?? indicator;
+  const indicatorColor = getIndicatorColor(displayIndicator, theme);
   const fallbackIndicatorLabel =
-    indicator === "running"
+    displayIndicator === "running"
       ? t("status.running")
-      : indicator === "needs_input"
+      : displayIndicator === "needs_input"
         ? t("status.needsInput")
-        : indicator === "attention"
+        : displayIndicator === "attention"
           ? t("status.attention")
-          : indicator === "failed"
+          : displayIndicator === "failed"
             ? t("status.failed")
             : "";
-  const statusLabel = workspace.indicatorLabel ?? fallbackIndicatorLabel;
+  const statusLabel =
+    displayIndicator !== indicator
+      ? fallbackIndicatorLabel
+      : workspace.indicatorLabel ?? fallbackIndicatorLabel;
   const relTime = formatRelativeTime(
     workspace.lastPromptAt ?? workspace.createdAt,
     t,
@@ -1066,6 +1079,7 @@ function ActiveWorkspaceRow({
           workspace={workspace}
           primaryAgentRef={primaryAgentRef}
           theme={theme}
+          indicatorOverride={displayIndicator}
         />
         <View style={styles.workspaceContent}>
           <SidebarText
@@ -1081,7 +1095,7 @@ function ActiveWorkspaceRow({
             {label}
           </SidebarText>
           <View style={styles.workspaceMetaRow}>
-            {indicator === "running" ? (
+            {displayIndicator === "running" ? (
               <View style={styles.activeRunningStatusRow}>
                 <RunningSpinner size={10} color={indicatorColor} />
                 <SidebarText
@@ -1105,6 +1119,37 @@ function ActiveWorkspaceRow({
               >
                 {statusLabel}
               </SidebarText>
+            ) : null}
+            {activeSubagentCount > 0 ? (
+              <View
+                accessible
+                accessibilityLabel={t("sidebar.activeSubagentsLabel", {
+                  count: activeSubagentCount,
+                })}
+                style={[
+                  styles.activeSubagentPill,
+                  {
+                    backgroundColor: theme.colors.surface2,
+                    borderColor: theme.colors.border,
+                  },
+                ]}
+              >
+                <View style={styles.activeSubagentPillIcon}>
+                  <Icon
+                    name="CornerDownRight"
+                    size={10}
+                    color={theme.colors.foregroundMuted}
+                  />
+                </View>
+                <SidebarText
+                  style={[
+                    styles.activeSubagentPillCount,
+                    { color: theme.colors.foregroundMuted },
+                  ]}
+                >
+                  {activeSubagentCount}
+                </SidebarText>
+              </View>
             ) : null}
             {projectDisplayName ? (
               <>
@@ -3622,6 +3667,25 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
     const nestedChildKeys = nestedWorkspacePartition.nestedChildKeys;
     const childKeysByParentKey =
       nestedWorkspacePartition.childKeysByParentKey;
+    const activeDescendantRollupByParentKey = useMemo(() => {
+      const indicatorByWorkspaceKey = new Map<string, string>();
+      for (const [key, meta] of workspaceNestMetaByKey) {
+        indicatorByWorkspaceKey.set(key, meta.indicator);
+      }
+      return computeActiveDescendantRollup(
+        childKeysByParentKey,
+        indicatorByWorkspaceKey,
+      );
+    }, [childKeysByParentKey, workspaceNestMetaByKey]);
+    const descendantActiveIndicatorByParentKey = useMemo(() => {
+      const map = new Map<string, ActiveStatusKey>();
+      for (const [parentKey, rollup] of activeDescendantRollupByParentKey) {
+        if (rollup.highestIndicator !== null) {
+          map.set(parentKey, rollup.highestIndicator);
+        }
+      }
+      return map;
+    }, [activeDescendantRollupByParentKey]);
     const excludedActiveWorkspaceKeys = useMemo(() => {
       const set = new Set<string>();
       for (const key of nestedChildKeys) {
@@ -3641,7 +3705,11 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
     const matchesActiveWorkspace = useCallback(
       (workspace: PluginWorkspaceSnapshot) => {
         if (
-          !isActiveSessionWorkspace(workspace, excludedActiveWorkspaceKeys)
+          !isActiveSessionWorkspace(
+            workspace,
+            excludedActiveWorkspaceKeys,
+            descendantActiveIndicatorByParentKey,
+          )
         ) {
           return false;
         }
@@ -3674,7 +3742,41 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
         onlineHostIds,
         workspaceOriginByKey,
         excludedActiveWorkspaceKeys,
+        descendantActiveIndicatorByParentKey,
       ],
+    );
+    const compareActiveWorkspaceByEffectiveIndicator = useCallback(
+      (a: PluginWorkspaceSnapshot, b: PluginWorkspaceSnapshot) => {
+        const aEffective =
+          resolveEffectiveActiveIndicator(
+            a.indicator as string,
+            descendantActiveIndicatorByParentKey.get(a.ref.key),
+          ) ?? (a.indicator as string);
+        const bEffective =
+          resolveEffectiveActiveIndicator(
+            b.indicator as string,
+            descendantActiveIndicatorByParentKey.get(b.ref.key),
+          ) ?? (b.indicator as string);
+        return compareActiveWorkspaces(
+          {
+            indicator: a.indicator,
+            effectiveIndicator: aEffective,
+            title: a.title,
+            name: a.name,
+            lastPromptAt: a.lastPromptAt,
+            createdAt: a.createdAt,
+          },
+          {
+            indicator: b.indicator,
+            effectiveIndicator: bEffective,
+            title: b.title,
+            name: b.name,
+            lastPromptAt: b.lastPromptAt,
+            createdAt: b.createdAt,
+          },
+        );
+      },
+      [descendantActiveIndicatorByParentKey],
     );
 
     const matchingWorkspaceKeys = useMemo(() => {
@@ -3771,31 +3873,11 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
 
     const runningChildCountByParentKey = useMemo(() => {
       const counts = new Map<string, number>();
-      const memo = new Map<string, number>();
-      const countDescendants = (key: string, stack: Set<string>): number => {
-        if (memo.has(key)) {
-          return memo.get(key) ?? 0;
-        }
-        if (stack.has(key)) {
-          return 0;
-        }
-        stack.add(key);
-        let total = 0;
-        for (const childKey of childKeysByParentKey.get(key) ?? []) {
-          if (workspaceNestMetaByKey.get(childKey)?.indicator === "running") {
-            total += 1;
-          }
-          total += countDescendants(childKey, stack);
-        }
-        stack.delete(key);
-        memo.set(key, total);
-        return total;
-      };
-      for (const parentKey of childKeysByParentKey.keys()) {
-        counts.set(parentKey, countDescendants(parentKey, new Set()));
+      for (const [parentKey, rollup] of activeDescendantRollupByParentKey) {
+        counts.set(parentKey, rollup.runningCount);
       }
       return counts;
-    }, [childKeysByParentKey, workspaceNestMetaByKey]);
+    }, [activeDescendantRollupByParentKey]);
 
     // All non-background workspaces across selected host(s), grouped by project key.
     const workspaceGroupsByProject = useWorkspaces({
@@ -3850,14 +3932,18 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
     const activeWorkspaceRefs = useWorkspaces({
       hosts: activeHostFilter,
       where: matchesActiveWorkspace,
-      orderBy: compareActiveWorkspaces,
+      orderBy: compareActiveWorkspaceByEffectiveIndicator,
     });
 
     const activeWorkspaceIndicatorGroups = useWorkspaces({
       hosts: activeHostFilter,
       where: matchesActiveWorkspace,
-      groupBy: (workspace) => workspace.indicator as string,
-      orderBy: compareActiveWorkspaces,
+      groupBy: (workspace) =>
+        resolveEffectiveActiveIndicator(
+          workspace.indicator as string,
+          descendantActiveIndicatorByParentKey.get(workspace.ref.key),
+        ) ?? (workspace.indicator as string),
+      orderBy: compareActiveWorkspaceByEffectiveIndicator,
     });
 
     const activeOrphanAgentGroups = useAgents({
@@ -4566,6 +4652,13 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
               >
                   {filteredActiveWorkspaceRefs.map((workspaceRef) => {
                     const origin = workspaceOriginByKey.get(workspaceRef.key);
+                    const ownIndicator =
+                      workspaceNestMetaByKey.get(workspaceRef.key)?.indicator ??
+                      "";
+                    const effectiveIndicator = resolveEffectiveActiveIndicator(
+                      ownIndicator,
+                      descendantActiveIndicatorByParentKey.get(workspaceRef.key),
+                    );
                     const effectiveProject = resolveEffectiveWorkspaceProject(
                       {
                         hostId: workspaceRef.hostId,
@@ -4602,6 +4695,12 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                         }
                         fallbackProjectName={
                           effectiveProject.displayName || null
+                        }
+                        effectiveIndicator={effectiveIndicator}
+                        activeSubagentCount={
+                          activeDescendantRollupByParentKey.get(
+                            workspaceRef.key,
+                          )?.activeCount ?? 0
                         }
                         onPress={handleOpenWorkspace}
                         onEdit={setEditingWorkspace}
@@ -6118,6 +6217,29 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   subagentToggleCount: {
+    fontSize: 9.5,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+    flexShrink: 0,
+  },
+  activeSubagentPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+    borderRadius: 4,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexShrink: 0,
+  },
+  activeSubagentPillIcon: {
+    width: 10,
+    height: 10,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  activeSubagentPillCount: {
     fontSize: 9.5,
     fontWeight: "600",
     fontVariant: ["tabular-nums"],

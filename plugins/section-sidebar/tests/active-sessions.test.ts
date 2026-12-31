@@ -5,12 +5,14 @@ import {
   ACTIVE_STATUS_ORDER,
   classifyActiveAgentStatus,
   compareActiveWorkspaces,
+  computeActiveDescendantRollup,
   getOnlineHostIdSet,
   isActiveOrAttentionAgent,
   isActiveOrAttentionWorkspace,
   isActiveSessionWorkspace,
   isHostOnline,
   resolveActiveStatusFilter,
+  resolveEffectiveActiveIndicator,
   summarizeActiveIndicators,
 } from "../shared/active-sessions";
 
@@ -262,6 +264,282 @@ describe("isActiveSessionWorkspace", () => {
       ),
     ).toBe(false);
   });
+
+  test("includes waiting or done parents when they have an active descendant", () => {
+    const descendantMap = new Map([
+      ["wks_waiting", "running"],
+      ["wks_done", "needs_input"],
+    ] as const);
+    for (const indicator of ["waiting", "done"]) {
+      expect(
+        isActiveSessionWorkspace(
+          workspace({
+            indicator,
+            ref: { key: indicator === "waiting" ? "wks_waiting" : "wks_done" },
+            parentAgent: null,
+          }),
+          new Set(),
+          descendantMap,
+        ),
+      ).toBe(true);
+    }
+  });
+
+  test("excludes waiting or done parents without active descendants", () => {
+    const descendantMap = new Map<string, "failed">();
+    for (const indicator of ["waiting", "done"]) {
+      expect(
+        isActiveSessionWorkspace(
+          workspace({
+            indicator,
+            ref: { key: `wks_${indicator}` },
+            parentAgent: null,
+          }),
+          new Set(),
+          descendantMap,
+        ),
+      ).toBe(false);
+    }
+  });
+
+  test("promotes waiting or done parents only for running or needs_input descendants", () => {
+    for (const ownIndicator of ["waiting", "done"]) {
+      for (const descendantIndicator of ["running", "needs_input"] as const) {
+        expect(
+          isActiveSessionWorkspace(
+            workspace({
+              indicator: ownIndicator,
+              ref: { key: "wks_parent" },
+              parentAgent: null,
+            }),
+            new Set(),
+            new Map([["wks_parent", descendantIndicator]]),
+          ),
+        ).toBe(true);
+      }
+      for (const descendantIndicator of ["attention", "failed"] as const) {
+        expect(
+          isActiveSessionWorkspace(
+            workspace({
+              indicator: ownIndicator,
+              ref: { key: "wks_parent" },
+              parentAgent: null,
+            }),
+            new Set(),
+            new Map([["wks_parent", descendantIndicator]]),
+          ),
+        ).toBe(false);
+      }
+    }
+  });
+
+  test("still excludes subagent workspaces even when their descendants are active", () => {
+    const descendantMap = new Map([["wks_child", "running"]] as const);
+    expect(
+      isActiveSessionWorkspace(
+        workspace({
+          indicator: "waiting",
+          ref: { key: "wks_child" },
+          parentAgent: { key: "agent_parent" },
+        }),
+        new Set(["wks_child"]),
+        descendantMap,
+      ),
+    ).toBe(false);
+    expect(
+      isActiveSessionWorkspace(
+        workspace({
+          indicator: "waiting",
+          ref: { key: "wks_subagent" },
+          parentAgent: null,
+        }),
+        new Set(["wks_subagent"]),
+        new Map([["wks_subagent", "running"]] as const),
+      ),
+    ).toBe(false);
+  });
+
+  test("still excludes background parents with active descendants", () => {
+    expect(
+      isActiveSessionWorkspace(
+        workspace({
+          indicator: "waiting",
+          background: true,
+          ref: { key: "wks_background_parent" },
+          parentAgent: null,
+        }),
+        new Set(),
+        new Map([["wks_background_parent", "running"]] as const),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("computeActiveDescendantRollup", () => {
+  test("rolls up a running child", () => {
+    const rollups = computeActiveDescendantRollup(
+      new Map([["wks_parent", ["wks_child"]]]),
+      new Map([["wks_child", "running"]]),
+    );
+    expect(rollups.get("wks_parent")).toEqual({
+      activeCount: 1,
+      runningCount: 1,
+      highestIndicator: "running",
+    });
+  });
+
+  test("rolls up running and needs_input descendants with needs_input priority", () => {
+    const rollups = computeActiveDescendantRollup(
+      new Map([
+        [
+          "wks_parent",
+          [
+            "wks_running_a",
+            "wks_needs_input",
+            "wks_attention",
+            "wks_failed",
+            "wks_running_b",
+            "wks_done",
+          ],
+        ],
+      ]),
+      new Map([
+        ["wks_running_a", "running"],
+        ["wks_needs_input", "needs_input"],
+        ["wks_attention", "attention"],
+        ["wks_failed", "failed"],
+        ["wks_running_b", "running"],
+        ["wks_done", "done"],
+      ]),
+    );
+    expect(rollups.get("wks_parent")).toEqual({
+      activeCount: 3,
+      runningCount: 2,
+      highestIndicator: "needs_input",
+    });
+
+    const runningOnly = computeActiveDescendantRollup(
+      new Map([["wks_parent", ["wks_child"]]]),
+      new Map([["wks_child", "running"]]),
+    );
+    expect(runningOnly.get("wks_parent")).toEqual({
+      activeCount: 1,
+      runningCount: 1,
+      highestIndicator: "running",
+    });
+  });
+
+  test("ignores attention and failed subagent workspaces", () => {
+    const rollups = computeActiveDescendantRollup(
+      new Map([["wks_parent", ["wks_attention", "wks_failed"]]]),
+      new Map([
+        ["wks_attention", "attention"],
+        ["wks_failed", "failed"],
+      ]),
+    );
+    expect(rollups.get("wks_parent")).toEqual({
+      activeCount: 0,
+      runningCount: 0,
+      highestIndicator: null,
+    });
+  });
+
+  test("rolls up multi-level grandchildren", () => {
+    const rollups = computeActiveDescendantRollup(
+      new Map([
+        ["wks_parent", ["wks_child"]],
+        ["wks_child", ["wks_grandchild"]],
+      ]),
+      new Map([
+        ["wks_child", "running"],
+        ["wks_grandchild", "needs_input"],
+      ]),
+    );
+    expect(rollups.get("wks_parent")).toEqual({
+      activeCount: 2,
+      runningCount: 1,
+      highestIndicator: "needs_input",
+    });
+    expect(rollups.get("wks_child")).toEqual({
+      activeCount: 1,
+      runningCount: 0,
+      highestIndicator: "needs_input",
+    });
+  });
+
+  test("guards against cycles without hanging", () => {
+    const rollups = computeActiveDescendantRollup(
+      new Map([
+        ["wks_a", ["wks_b"]],
+        ["wks_b", ["wks_a"]],
+      ]),
+      new Map([["wks_b", "running"]]),
+    );
+    expect(rollups.get("wks_a")).toEqual({
+      activeCount: 1,
+      runningCount: 1,
+      highestIndicator: "running",
+    });
+    expect(rollups.get("wks_b")).toEqual({
+      activeCount: 0,
+      runningCount: 0,
+      highestIndicator: null,
+    });
+  });
+
+  test("ignores inactive children", () => {
+    const rollups = computeActiveDescendantRollup(
+      new Map([["wks_parent", ["wks_done", "wks_waiting", "wks_idle"]]]),
+      new Map([
+        ["wks_done", "done"],
+        ["wks_waiting", "waiting"],
+        ["wks_idle", "idle"],
+      ]),
+    );
+    expect(rollups.get("wks_parent")).toEqual({
+      activeCount: 0,
+      runningCount: 0,
+      highestIndicator: null,
+    });
+  });
+});
+
+describe("resolveEffectiveActiveIndicator", () => {
+  test("keeps an active parent's own indicator in all combinations", () => {
+    const activeIndicators = [
+      "needs_input",
+      "failed",
+      "attention",
+      "running",
+    ] as const;
+    for (const own of activeIndicators) {
+      for (const descendant of [...activeIndicators, null] as const) {
+        expect(resolveEffectiveActiveIndicator(own, descendant)).toBe(own);
+      }
+    }
+  });
+
+  test("only promotes inactive parents for running or needs_input descendants", () => {
+    for (const own of ["waiting", "done", "idle"] as const) {
+      for (const descendant of ["running", "needs_input"] as const) {
+        expect(resolveEffectiveActiveIndicator(own, descendant)).toBe(
+          descendant,
+        );
+      }
+      for (const descendant of ["attention", "failed", null] as const) {
+        expect(resolveEffectiveActiveIndicator(own, descendant)).toBeNull();
+      }
+    }
+    expect(resolveEffectiveActiveIndicator("running", "attention")).toBe(
+      "running",
+    );
+    expect(resolveEffectiveActiveIndicator("running", "needs_input")).toBe(
+      "running",
+    );
+    expect(resolveEffectiveActiveIndicator("running", "failed")).toBe(
+      "running",
+    );
+  });
 });
 
 describe("isActiveOrAttentionAgent", () => {
@@ -363,6 +641,51 @@ describe("compareActiveWorkspaces", () => {
       lastPromptAt: "2026-01-01T00:00:00.000Z",
     });
     expect(compareActiveWorkspaces(namedA, namedB)).toBeLessThan(0);
+  });
+
+  test("sorts promoted parents by effective indicator", () => {
+    const promoted = workspace({
+      indicator: "waiting",
+      effectiveIndicator: "needs_input",
+      title: "Promoted",
+    });
+    const failed = workspace({
+      indicator: "failed",
+      title: "Failed",
+    });
+    const running = workspace({
+      indicator: "running",
+      title: "Running",
+    });
+    const waiting = workspace({
+      indicator: "waiting",
+      title: "Waiting",
+    });
+    const sorted = [waiting, running, failed, promoted].sort(
+      compareActiveWorkspaces,
+    );
+    expect(sorted.map((item) => item.title)).toEqual([
+      "Promoted",
+      "Failed",
+      "Running",
+      "Waiting",
+    ]);
+    expect(compareActiveWorkspaces(promoted, failed)).toBeLessThan(0);
+
+    const promotedRunning = workspace({
+      indicator: "done",
+      effectiveIndicator: "running",
+      title: "Promoted running",
+      lastPromptAt: "2026-01-02T00:00:00.000Z",
+    });
+    const runningOlder = workspace({
+      indicator: "running",
+      title: "Running older",
+      lastPromptAt: "2026-01-01T00:00:00.000Z",
+    });
+    expect(compareActiveWorkspaces(promotedRunning, runningOlder)).toBeLessThan(
+      0,
+    );
   });
 });
 
