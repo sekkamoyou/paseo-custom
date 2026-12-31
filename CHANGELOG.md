@@ -5,6 +5,9 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 
 ## `section-sidebar`
 
+### `0.6.6` (2026-12-31)
+- **Keep parent workspaces active while subagents run**: Roll up live `running` and `needs_input` statuses from nested subagent workspaces into their parent workspace row so an idle/waiting parent remains visible in pinned Active sessions with a compact subagent activity badge (`↳ N`), while always preserving an active parent's own status and ignoring finished-but-unread `attention`/`failed` subagents.
+
 ### `0.6.5` (2026-12-27)
 - **Exclude subagent workspaces from Active sessions**: Keep nested and subagent-only workspaces out of the pinned Active sessions list and status filter counts across all statuses while preserving their collapsible nested rows and activity badge underneath their parent workspace.
 
