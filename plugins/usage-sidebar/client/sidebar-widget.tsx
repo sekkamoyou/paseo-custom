@@ -8,6 +8,8 @@ import {
   computeDisplayPct,
   computePaceMarkerPct,
   countEntriesBySource,
+  expandCollapsedGroupMeters,
+  findCompanionWeeklyWindow,
   formatLocalizedWindowShortLabel,
   formatResetCountdown,
   groupSidebarMetersByEntry,
@@ -97,7 +99,8 @@ export function UsageSidebarFooterItem({
     } else {
       body = (
         <View style={styles.meterList}>
-          {meters.map(({ key, entry, window: usageWindow }) => {
+          {meters.map((meter) => {
+            const { key, entry, window: usageWindow } = meter;
             const pct = computeDisplayPct(usageWindow, settings.displayMode);
             const usedPct = computeDisplayPct(usageWindow, "used");
             const paceUsedPct = computePaceMarkerPct(
@@ -107,6 +110,33 @@ export function UsageSidebarFooterItem({
             );
             const tone = resolveEffectiveTone(usageWindow, usedPct, paceUsedPct);
             const color = resolveMeterColor(tone, theme, settings.displayMode);
+            const companionWeekly = settings.showCompanionWeekly
+              ? findCompanionWeeklyWindow(meter, meters)
+              : null;
+            const weeklyPct = companionWeekly
+              ? computeDisplayPct(companionWeekly, settings.displayMode)
+              : null;
+            const weeklyUsedPct = companionWeekly
+              ? computeDisplayPct(companionWeekly, "used")
+              : null;
+            const weeklyPaceUsedPct = companionWeekly
+              ? computePaceMarkerPct(companionWeekly, "used", nowMs)
+              : null;
+            const weeklyTone = companionWeekly
+              ? resolveEffectiveTone(
+                  companionWeekly,
+                  weeklyUsedPct,
+                  weeklyPaceUsedPct,
+                )
+              : null;
+            const weeklyColor = weeklyTone
+              ? resolveMeterColor(weeklyTone, theme, settings.displayMode)
+              : null;
+            const weeklyPctText = companionWeekly
+              ? weeklyPct === null
+                ? "—"
+                : `${Math.round(weeklyPct)}%`
+              : null;
             const pacePct = settings.showPaceMarker
               ? computePaceMarkerPct(usageWindow, settings.displayMode, nowMs)
               : null;
@@ -205,10 +235,31 @@ export function UsageSidebarFooterItem({
                   <View style={styles.meterRight}>
                     <Text
                       selectable={false}
+                      numberOfLines={1}
                       style={[styles.meterPct, { color }]}
                     >
                       {pctText}
                     </Text>
+                    {companionWeekly && weeklyColor && weeklyPctText ? (
+                      <Text
+                        selectable={false}
+                        numberOfLines={1}
+                        style={[
+                          styles.meterCompanion,
+                          { color: theme.colors.foregroundMuted },
+                        ]}
+                      >
+                        · {t("window.weeklyShort")}{" "}
+                        <Text
+                          style={[
+                            styles.meterCompanionPct,
+                            { color: weeklyColor },
+                          ]}
+                        >
+                          {weeklyPctText}
+                        </Text>
+                      </Text>
+                    ) : null}
                   </View>
                 </View>
                 <View
@@ -265,65 +316,72 @@ export function UsageSidebarFooterItem({
         >
           {isCollapsedSummary ? (
             <View style={styles.collapsedSummary}>
-              {collapsedGroups.map((group) => (
-                <View key={group.entry.id} style={styles.collapsedGroup}>
-                  {group.entry.iconSvg ? (
-                    <Icon
-                      icon={{ svg: group.entry.iconSvg }}
-                      size={12}
-                      color={theme.colors.foregroundMuted}
-                    />
-                  ) : (
-                    <Icon
-                      name="Cpu"
-                      size={12}
-                      color={theme.colors.foregroundMuted}
-                    />
-                  )}
-                  <Text
-                    selectable={false}
-                    numberOfLines={1}
-                    style={[
-                      styles.collapsedSummaryText,
-                      { color: theme.colors.foregroundMuted },
-                    ]}
-                  >
-                    {group.meters.map((meter, index) => {
-                      const usageWindow = meter.window;
-                      const pct = computeDisplayPct(
-                        usageWindow,
-                        settings.displayMode,
-                      );
-                      const usedPct = computeDisplayPct(usageWindow, "used");
-                      const paceUsedPct = computePaceMarkerPct(
-                        usageWindow,
-                        "used",
-                        nowMs,
-                      );
-                      const tone = resolveEffectiveTone(
-                        usageWindow,
-                        usedPct,
-                        paceUsedPct,
-                      );
-                      const color = resolveMeterColor(
-                        tone,
-                        theme,
-                        settings.displayMode,
-                      );
-                      const pctText =
-                        pct === null ? "—" : `${Math.round(pct)}%`;
-                      return (
-                        <Text key={meter.key}>
-                          {index > 0 ? "·" : ""}
-                          <Text style={[styles.collapsedPct, { color }]}>
-                            {pctText}
+              {collapsedGroups.map((group) => {
+                const groupMeters = expandCollapsedGroupMeters(
+                  group,
+                  meters,
+                  settings.showCompanionWeekly,
+                );
+                return (
+                  <View key={group.entry.id} style={styles.collapsedGroup}>
+                    {group.entry.iconSvg ? (
+                      <Icon
+                        icon={{ svg: group.entry.iconSvg }}
+                        size={12}
+                        color={theme.colors.foregroundMuted}
+                      />
+                    ) : (
+                      <Icon
+                        name="Cpu"
+                        size={12}
+                        color={theme.colors.foregroundMuted}
+                      />
+                    )}
+                    <Text
+                      selectable={false}
+                      numberOfLines={1}
+                      style={[
+                        styles.collapsedSummaryText,
+                        { color: theme.colors.foregroundMuted },
+                      ]}
+                    >
+                      {groupMeters.map((meter, index) => {
+                        const usageWindow = meter.window;
+                        const pct = computeDisplayPct(
+                          usageWindow,
+                          settings.displayMode,
+                        );
+                        const usedPct = computeDisplayPct(usageWindow, "used");
+                        const paceUsedPct = computePaceMarkerPct(
+                          usageWindow,
+                          "used",
+                          nowMs,
+                        );
+                        const tone = resolveEffectiveTone(
+                          usageWindow,
+                          usedPct,
+                          paceUsedPct,
+                        );
+                        const color = resolveMeterColor(
+                          tone,
+                          theme,
+                          settings.displayMode,
+                        );
+                        const pctText =
+                          pct === null ? "—" : `${Math.round(pct)}%`;
+                        return (
+                          <Text key={meter.key}>
+                            {index > 0 ? "·" : ""}
+                            <Text style={[styles.collapsedPct, { color }]}>
+                              {pctText}
+                            </Text>
                           </Text>
-                        </Text>
-                      );
-                    })}
-                  </Text>
-                </View>
-              ))}
+                        );
+                      })}
+                    </Text>
+                  </View>
+                );
+              })}
             </View>
           ) : (
             <>
@@ -524,7 +582,7 @@ const styles = StyleSheet.create({
     flexShrink: 0,
     flexDirection: "row",
     alignItems: "center",
-    gap: 5,
+    gap: 4,
   },
   meterCountdown: {
     fontSize: 10,
@@ -534,6 +592,16 @@ const styles = StyleSheet.create({
   meterPct: {
     fontSize: 11,
     fontWeight: "700",
+    fontVariant: ["tabular-nums"],
+  },
+  meterCompanion: {
+    fontSize: 10,
+    flexShrink: 0,
+    fontVariant: ["tabular-nums"],
+  },
+  meterCompanionPct: {
+    fontSize: 10.5,
+    fontWeight: "600",
     fontVariant: ["tabular-nums"],
   },
   barTrack: {

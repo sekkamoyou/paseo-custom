@@ -9,9 +9,12 @@ import {
 } from "../shared/contracts";
 import {
   buildProviderDisplayLabel,
+  classifyWindowPeriod,
   computeDisplayPct,
   computePaceMarkerPct,
   countEntriesBySource,
+  expandCollapsedGroupMeters,
+  findCompanionWeeklyWindow,
   formatLocalizedWindowShortLabel,
   formatPlanLabel,
   formatResetCountdown,
@@ -24,6 +27,7 @@ import {
   selectSidebarMeters,
   setPinnedLabelInMap,
   togglePinKey,
+  type SidebarMeter,
   type WindowPeriodLabels,
 } from "../shared/usage-logic";
 import {
@@ -82,6 +86,14 @@ function makeEntry(
     balances: [],
     details: [],
     ...overrides,
+  };
+}
+
+function makeMeter(entry: UsageEntry, window: UsageWindow): SidebarMeter {
+  return {
+    key: window.key || makeWindowKey(entry.id, window.id),
+    entry,
+    window,
   };
 }
 
@@ -774,6 +786,464 @@ describe("selectSidebarMeters", () => {
     expect(
       selectSidebarMeters(entries, { pinnedKeys: [], hiddenEntryIds: [] }, 0),
     ).toEqual([]);
+  });
+});
+
+describe("classifyWindowPeriod", () => {
+  test("classifies exact and trailing period tokens", () => {
+    expect(
+      classifyWindowPeriod({
+        id: "five_hour",
+        label: "Session",
+        shortLabel: "5h",
+        durationSeconds: null,
+      }),
+    ).toBe("fiveHour");
+    expect(
+      classifyWindowPeriod({
+        id: "weekly",
+        label: "Weekly",
+        shortLabel: "wk",
+        durationSeconds: null,
+      }),
+    ).toBe("weekly");
+    expect(
+      classifyWindowPeriod({
+        id: "monthly",
+        label: "Monthly",
+        shortLabel: "mo",
+        durationSeconds: null,
+      }),
+    ).toBe("monthly");
+    expect(
+      classifyWindowPeriod({
+        id: "rolling",
+        label: "Rolling",
+        shortLabel: "",
+        durationSeconds: null,
+      }),
+    ).toBe("fiveHour");
+    expect(
+      classifyWindowPeriod({
+        id: "gemini-5h",
+        label: "Gemini · 5h",
+        shortLabel: "Gemini 5h",
+        durationSeconds: null,
+      }),
+    ).toBe("fiveHour");
+    expect(
+      classifyWindowPeriod({
+        id: "gemini-weekly",
+        label: "Gemini · Weekly",
+        shortLabel: "Gemini wk",
+        durationSeconds: null,
+      }),
+    ).toBe("weekly");
+    expect(
+      classifyWindowPeriod({
+        id: "monthly-30d",
+        label: "Monthly",
+        shortLabel: "30d",
+        durationSeconds: null,
+      }),
+    ).toBe("monthly");
+    expect(
+      classifyWindowPeriod({
+        id: "custom",
+        label: "Claude and GPT 5h",
+        shortLabel: "",
+        durationSeconds: null,
+      }),
+    ).toBe("fiveHour");
+    expect(
+      classifyWindowPeriod({
+        id: "custom",
+        label: "All · 7 days",
+        shortLabel: "",
+        durationSeconds: null,
+      }),
+    ).toBe("weekly");
+  });
+
+  test("falls back to durationSeconds ranges", () => {
+    const check = (durationSeconds: number) =>
+      classifyWindowPeriod({
+        id: "primary",
+        label: "Burst",
+        shortLabel: "",
+        durationSeconds,
+      });
+
+    expect(check(14_400)).toBe("fiveHour");
+    expect(check(18_000)).toBe("fiveHour");
+    expect(check(21_600)).toBe("fiveHour");
+    expect(check(14_399)).toBeNull();
+    expect(check(21_601)).toBeNull();
+
+    expect(check(518_400)).toBe("weekly");
+    expect(check(604_800)).toBe("weekly");
+    expect(check(691_200)).toBe("weekly");
+    expect(check(518_399)).toBeNull();
+    expect(check(691_201)).toBeNull();
+
+    expect(check(2_332_800)).toBe("monthly");
+    expect(check(2_592_000)).toBe("monthly");
+    expect(check(2_764_800)).toBe("monthly");
+    expect(check(2_332_799)).toBeNull();
+    expect(check(2_764_801)).toBeNull();
+  });
+
+  test("prefers matching text over durationSeconds and returns null when unknown", () => {
+    expect(
+      classifyWindowPeriod({
+        id: "weekly",
+        label: "Weekly",
+        shortLabel: "wk",
+        durationSeconds: 18_000,
+      }),
+    ).toBe("weekly");
+    expect(
+      classifyWindowPeriod({
+        id: "custom",
+        label: "Burst",
+        shortLabel: "B",
+        durationSeconds: null,
+      }),
+    ).toBeNull();
+    expect(
+      classifyWindowPeriod({
+        id: "custom",
+        label: "Burst",
+        shortLabel: "",
+        durationSeconds: 3_600,
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("findCompanionWeeklyWindow", () => {
+  test("pairs a 5-hour meter with the entry's weekly window", () => {
+    const entry = makeEntry(
+      "provider:1",
+      "provider",
+      [
+        win("provider:1", "five_hour", {
+          label: "5-hour",
+          shortLabel: "5h",
+          summary: true,
+          usedPct: 42,
+          remainingPct: 58,
+        }),
+        win("provider:1", "weekly", {
+          label: "Weekly",
+          shortLabel: "wk",
+          summary: true,
+          usedPct: 18,
+          remainingPct: 82,
+        }),
+      ],
+      { sourceLabel: "Provider", accountLabel: "sample@example.com" },
+    );
+    const fiveHourMeter = makeMeter(entry, entry.windows[0]!);
+    expect(findCompanionWeeklyWindow(fiveHourMeter, [fiveHourMeter])).toBe(
+      entry.windows[1],
+    );
+  });
+
+  test("supports duration-only weekly windows", () => {
+    const entry = makeEntry("provider:1", "provider", [
+      win("provider:1", "primary", {
+        label: "Burst",
+        shortLabel: "",
+        summary: true,
+        durationSeconds: 18_000,
+      }),
+      win("provider:1", "secondary", {
+        label: "Custom",
+        shortLabel: "",
+        summary: false,
+        durationSeconds: 604_800,
+      }),
+    ]);
+    const fiveHourMeter = makeMeter(entry, entry.windows[0]!);
+    expect(findCompanionWeeklyWindow(fiveHourMeter, [fiveHourMeter])).toBe(
+      entry.windows[1],
+    );
+  });
+
+  test("prefers the primary overall weekly window over model-specific weekly windows", () => {
+    const fiveHour = win("entry:1", "five_hour", {
+      label: "5-hour",
+      shortLabel: "5h",
+      summary: true,
+    });
+    const modelWeekly = win("entry:1", "sonnet-weekly", {
+      label: "Sonnet · 7d",
+      shortLabel: "Sonnet 7d",
+      summary: true,
+    });
+    const overallWeekly = win("entry:1", "weekly", {
+      label: "Weekly",
+      shortLabel: "wk",
+      summary: true,
+    });
+    const entry = makeEntry("entry:1", "provider", [
+      fiveHour,
+      modelWeekly,
+      overallWeekly,
+    ]);
+    const meter = makeMeter(entry, fiveHour);
+    expect(findCompanionWeeklyWindow(meter, [meter])?.id).toBe("weekly");
+  });
+
+  test("prefers a generic overall weekly window even when a model-specific window is summary", () => {
+    const fiveHour = win("entry:1", "five_hour", {
+      label: "5-hour",
+      shortLabel: "5h",
+      summary: true,
+    });
+    const modelWeekly = win("entry:1", "model-weekly", {
+      label: "Model · Weekly",
+      shortLabel: "Model wk",
+      summary: true,
+    });
+    const genericOverall = win("entry:1", "all-weekly", {
+      label: "All · Weekly",
+      shortLabel: "All wk",
+      summary: false,
+    });
+    const entry = makeEntry("entry:1", "provider", [
+      fiveHour,
+      modelWeekly,
+      genericOverall,
+    ]);
+    const meter = makeMeter(entry, fiveHour);
+    expect(findCompanionWeeklyWindow(meter, [meter])?.id).toBe("all-weekly");
+  });
+
+  test("falls back to a summary weekly window and then the first weekly window", () => {
+    const fiveHour = win("entry:1", "five_hour", {
+      label: "5-hour",
+      shortLabel: "5h",
+      summary: true,
+    });
+    const firstModel = win("entry:1", "model-a-weekly", {
+      label: "Model A · Weekly",
+      shortLabel: "A wk",
+      summary: false,
+    });
+    const summaryModel = win("entry:1", "model-b-weekly", {
+      label: "Model B · 7d",
+      shortLabel: "B 7d",
+      summary: true,
+    });
+    const entryWithSummary = makeEntry("entry:1", "provider", [
+      fiveHour,
+      firstModel,
+      summaryModel,
+    ]);
+    const meterWithSummary = makeMeter(entryWithSummary, fiveHour);
+    expect(
+      findCompanionWeeklyWindow(meterWithSummary, [meterWithSummary])?.id,
+    ).toBe("model-b-weekly");
+
+    const fiveHourNoSummary = win("entry:2", "five_hour", {
+      label: "5-hour",
+      shortLabel: "5h",
+      summary: true,
+    });
+    const entryNoSummary = makeEntry("entry:2", "provider", [
+      fiveHourNoSummary,
+      win("entry:2", "model-a-weekly", {
+        label: "Model A · Weekly",
+        shortLabel: "A wk",
+        summary: false,
+      }),
+      win("entry:2", "model-b-weekly", {
+        label: "Model B · 7d",
+        shortLabel: "B 7d",
+        summary: false,
+      }),
+    ]);
+    const meterNoSummary = makeMeter(entryNoSummary, fiveHourNoSummary);
+    expect(
+      findCompanionWeeklyWindow(meterNoSummary, [meterNoSummary])?.id,
+    ).toBe("model-a-weekly");
+  });
+
+  test("suppresses duplicate weekly windows already displayed for the same entry", () => {
+    const fiveHour = win("entry:1", "five_hour", {
+      label: "5-hour",
+      shortLabel: "5h",
+      summary: true,
+    });
+    const weekly = win("entry:1", "weekly", {
+      label: "Weekly",
+      shortLabel: "wk",
+      summary: true,
+    });
+    const entry = makeEntry("entry:1", "provider", [fiveHour, weekly]);
+    const fiveHourMeter = makeMeter(entry, fiveHour);
+    const weeklyMeter = makeMeter(entry, weekly);
+    expect(
+      findCompanionWeeklyWindow(fiveHourMeter, [
+        fiveHourMeter,
+        weeklyMeter,
+      ]),
+    ).toBeNull();
+  });
+
+  test("does not suppress weekly from a different account", () => {
+    const fiveHour = win("entry:1", "five_hour", {
+      label: "5-hour",
+      shortLabel: "5h",
+      summary: true,
+    });
+    const weekly = win("entry:1", "weekly", {
+      label: "Weekly",
+      shortLabel: "wk",
+      summary: true,
+    });
+    const entry1 = makeEntry("entry:1", "provider", [fiveHour, weekly]);
+    const otherWeekly = win("entry:2", "weekly", {
+      label: "Weekly",
+      shortLabel: "wk",
+      summary: true,
+    });
+    const entry2 = makeEntry("entry:2", "provider", [
+      win("entry:2", "five_hour", {
+        label: "5-hour",
+        shortLabel: "5h",
+        summary: true,
+      }),
+      otherWeekly,
+    ]);
+    const meter1 = makeMeter(entry1, fiveHour);
+    const otherWeeklyMeter = makeMeter(entry2, otherWeekly);
+    expect(
+      findCompanionWeeklyWindow(meter1, [meter1, otherWeeklyMeter]),
+    ).toBe(weekly);
+  });
+
+  test("returns null for non-5-hour meters", () => {
+    const fiveHour = win("entry:1", "five_hour", {
+      label: "5-hour",
+      shortLabel: "5h",
+    });
+    const weekly = win("entry:1", "weekly", {
+      label: "Weekly",
+      shortLabel: "wk",
+    });
+    const monthly = win("entry:1", "monthly", {
+      label: "Monthly",
+      shortLabel: "mo",
+      durationSeconds: 2_592_000,
+    });
+    const entry = makeEntry("entry:1", "provider", [
+      fiveHour,
+      weekly,
+      monthly,
+    ]);
+    const weeklyMeter = makeMeter(entry, weekly);
+    const monthlyMeter = makeMeter(entry, monthly);
+    expect(findCompanionWeeklyWindow(weeklyMeter, [weeklyMeter])).toBeNull();
+    expect(findCompanionWeeklyWindow(monthlyMeter, [monthlyMeter])).toBeNull();
+  });
+});
+
+describe("expandCollapsedGroupMeters", () => {
+  test("inserts the companion weekly window after its 5-hour meter when enabled", () => {
+    const fiveHour = win("entry:1", "five_hour", {
+      label: "5-hour",
+      shortLabel: "5h",
+      summary: true,
+    });
+    const weekly = win("entry:1", "weekly", {
+      label: "Weekly",
+      shortLabel: "wk",
+      summary: true,
+    });
+    const entry = makeEntry("entry:1", "provider", [fiveHour, weekly]);
+    const fiveHourMeter = makeMeter(entry, fiveHour);
+    const group = { entry, meters: [fiveHourMeter] };
+    const expanded = expandCollapsedGroupMeters(
+      group,
+      [fiveHourMeter],
+      true,
+    );
+    expect(expanded.map((meter) => meter.key)).toEqual([
+      "entry:1::five_hour",
+      "entry:1::weekly",
+    ]);
+    expect(expanded[1]?.entry.id).toBe("entry:1");
+    expect(expanded[1]?.window).toBe(weekly);
+    expect(group.meters).toHaveLength(1);
+  });
+
+  test("skips companion weekly when the setting is disabled", () => {
+    const fiveHour = win("entry:1", "five_hour", {
+      label: "5-hour",
+      shortLabel: "5h",
+      summary: true,
+    });
+    const weekly = win("entry:1", "weekly", {
+      label: "Weekly",
+      shortLabel: "wk",
+      summary: true,
+    });
+    const entry = makeEntry("entry:1", "provider", [fiveHour, weekly]);
+    const fiveHourMeter = makeMeter(entry, fiveHour);
+    const group = { entry, meters: [fiveHourMeter] };
+    const expanded = expandCollapsedGroupMeters(
+      group,
+      [fiveHourMeter],
+      false,
+    );
+    expect(expanded).toEqual([fiveHourMeter]);
+    expect(expanded).not.toBe(group.meters);
+  });
+
+  test("does not duplicate a weekly window already present in the group", () => {
+    const fiveHour = win("entry:1", "five_hour", {
+      label: "5-hour",
+      shortLabel: "5h",
+      summary: true,
+    });
+    const weekly = win("entry:1", "weekly", {
+      label: "Weekly",
+      shortLabel: "wk",
+      summary: true,
+    });
+    const entry = makeEntry("entry:1", "provider", [fiveHour, weekly]);
+    const fiveHourMeter = makeMeter(entry, fiveHour);
+    const weeklyMeter = makeMeter(entry, weekly);
+    const group = { entry, meters: [fiveHourMeter, weeklyMeter] };
+    const expanded = expandCollapsedGroupMeters(
+      group,
+      [fiveHourMeter, weeklyMeter],
+      true,
+    );
+    expect(expanded.map((meter) => meter.key)).toEqual([
+      "entry:1::five_hour",
+      "entry:1::weekly",
+    ]);
+  });
+
+  test("leaves non-5-hour groups unchanged", () => {
+    const weekly = win("entry:1", "weekly", {
+      label: "Weekly",
+      shortLabel: "wk",
+      summary: true,
+    });
+    const entry = makeEntry("entry:1", "provider", [weekly]);
+    const weeklyMeter = makeMeter(entry, weekly);
+    expect(
+      expandCollapsedGroupMeters(
+        { entry, meters: [weeklyMeter] },
+        [weeklyMeter],
+        true,
+      ),
+    ).toEqual([weeklyMeter]);
   });
 });
 

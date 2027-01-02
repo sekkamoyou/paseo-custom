@@ -26,6 +26,7 @@ export function UsageSettingsScreen({ theme, layout }: PluginSurfaceProps) {
     setDisplayMode,
     setShowPaceMarker,
     setShowResetCountdown,
+    setShowCompanionWeekly,
     setRefreshIntervalSec,
     clearPins,
     unhideAll,
@@ -79,6 +80,13 @@ export function UsageSettingsScreen({ theme, layout }: PluginSurfaceProps) {
             value={values.showResetCountdown}
             disabled={!canEdit}
             onValueChange={(next) => void setShowResetCountdown(next)}
+          />
+          <SettingsSwitch
+            label={t("settings.showCompanionWeeklyLabel")}
+            hint={t("settings.showCompanionWeeklyHint")}
+            value={values.showCompanionWeekly}
+            disabled={!canEdit}
+            onValueChange={(next) => void setShowCompanionWeekly(next)}
           />
         </SettingsCard>
       </SettingsSection>

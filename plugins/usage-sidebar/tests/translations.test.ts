@@ -177,6 +177,30 @@ describe("usage-sidebar i18n", () => {
     expect(resolveFor("ko", "window.monthly")).toBe("월간");
     expect(resolveFor("ja", "window.monthly")).toBe("月間");
 
+    expect(resolveFor("en", "window.weeklyShort")).toBe("W");
+    expect(resolveFor("ko", "window.weeklyShort")).toBe("주");
+    expect(resolveFor("ja", "window.weeklyShort")).toBe("週");
+
+    expect(resolveFor("en", "settings.showCompanionWeeklyLabel")).toBe(
+      "Show weekly beside 5h limit",
+    );
+    expect(resolveFor("ko", "settings.showCompanionWeeklyLabel")).toBe(
+      "5시간 제한 옆에 주간 사용량 표시",
+    );
+    expect(resolveFor("ja", "settings.showCompanionWeeklyLabel")).toBe(
+      "5時間制限の横に週間使用量を表示",
+    );
+
+    expect(resolveFor("en", "settings.showCompanionWeeklyHint")).toBe(
+      "Display the matching weekly percentage next to each pinned 5-hour meter.",
+    );
+    expect(resolveFor("ko", "settings.showCompanionWeeklyHint")).toBe(
+      "고정된 5시간 사용량 옆에 같은 계정의 주간 퍼센트를 함께 표시합니다.",
+    );
+    expect(resolveFor("ja", "settings.showCompanionWeeklyHint")).toBe(
+      "固定された5時間メーターの横に同じアカウントの週間パーセントを表示します。",
+    );
+
     expect(
       resolveFor("en", "dashboard.renamePinLabel", { label: "Codex · Weekly" }),
     ).toBe("Rename Codex · Weekly");

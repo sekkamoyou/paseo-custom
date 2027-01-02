@@ -178,6 +178,12 @@ export function useUsageSidebarSettings() {
     [update],
   );
 
+  const setShowCompanionWeekly = useCallback(
+    (showCompanionWeekly: boolean) =>
+      update((current) => ({ ...current, showCompanionWeekly })),
+    [update],
+  );
+
   const setCompactCollapsed = useCallback(
     (compactCollapsed: boolean) =>
       update((current) => ({ ...current, compactCollapsed })),
@@ -223,6 +229,7 @@ export function useUsageSidebarSettings() {
     setDisplayMode,
     setShowPaceMarker,
     setShowResetCountdown,
+    setShowCompanionWeekly,
     setCompactCollapsed,
     setRefreshIntervalSec,
     clearPins,

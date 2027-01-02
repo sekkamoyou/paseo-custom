@@ -51,7 +51,7 @@ export interface WindowPeriodLabels {
   readonly monthly: string;
 }
 
-type WindowPeriodKey = keyof WindowPeriodLabels;
+export type WindowPeriodKey = keyof WindowPeriodLabels;
 
 const WINDOW_PERIOD_TOKENS: ReadonlyArray<{
   readonly token: string;
@@ -80,36 +80,39 @@ const WINDOW_PERIOD_TOKENS: ReadonlyArray<{
   { token: "mo", key: "monthly" },
 ];
 
+const SORTED_WINDOW_PERIOD_TOKENS = [...WINDOW_PERIOD_TOKENS].sort(
+  (a, b) => b.token.length - a.token.length,
+);
+
 const WINDOW_PERIOD_TOKEN_MAP = new Map<string, WindowPeriodKey>(
   WINDOW_PERIOD_TOKENS.map((entry) => [entry.token, entry.key]),
 );
 
 const TRAILING_SEPARATOR_PATTERN = /(\s+|\s*·\s*|\s*-\s*|\s*\/\s*)$/;
 
+interface WindowPeriodTextMatch {
+  readonly key: WindowPeriodKey;
+  readonly prefix: string;
+  readonly separator: string;
+}
+
 function normalizePeriodText(value: string): string {
   return value.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
-export function formatLocalizedWindowShortLabel(
-  window: Pick<UsageWindow, "id" | "label" | "shortLabel">,
-  labels: WindowPeriodLabels,
-): string {
-  const raw =
-    window.shortLabel.trim() || window.label.trim() || window.id.trim();
+function matchWindowPeriodText(rawText: string): WindowPeriodTextMatch | null {
+  const raw = rawText.trim();
   if (!raw) {
-    return raw;
+    return null;
   }
 
   const exactKey = WINDOW_PERIOD_TOKEN_MAP.get(normalizePeriodText(raw));
   if (exactKey) {
-    return labels[exactKey];
+    return { key: exactKey, prefix: "", separator: "" };
   }
 
   const lowerRaw = raw.toLowerCase();
-  const sortedTokens = [...WINDOW_PERIOD_TOKENS].sort(
-    (a, b) => b.token.length - a.token.length,
-  );
-  for (const { token, key } of sortedTokens) {
+  for (const { token, key } of SORTED_WINDOW_PERIOD_TOKENS) {
     if (!lowerRaw.endsWith(token)) {
       continue;
     }
@@ -124,13 +127,175 @@ export function formatLocalizedWindowShortLabel(
     }
     const separator = separatorMatch[0];
     const prefix = before.slice(0, before.length - separator.length);
-    if (!prefix) {
+    if (!prefix.trim()) {
       continue;
     }
-    return `${prefix}${separator}${labels[key]}`;
+    return { key, prefix, separator };
   }
 
-  return raw;
+  return null;
+}
+
+export function formatLocalizedWindowShortLabel(
+  window: Pick<UsageWindow, "id" | "label" | "shortLabel">,
+  labels: WindowPeriodLabels,
+): string {
+  const raw =
+    window.shortLabel.trim() || window.label.trim() || window.id.trim();
+  if (!raw) {
+    return raw;
+  }
+
+  const match = matchWindowPeriodText(raw);
+  if (!match) {
+    return raw;
+  }
+  if (!match.prefix) {
+    return labels[match.key];
+  }
+  return `${match.prefix}${match.separator}${labels[match.key]}`;
+}
+
+function classifyPeriodText(rawText: string): WindowPeriodKey | null {
+  return matchWindowPeriodText(rawText)?.key ?? null;
+}
+
+export function classifyWindowPeriod(
+  window: Pick<UsageWindow, "id" | "label" | "shortLabel" | "durationSeconds">,
+): WindowPeriodKey | null {
+  for (const text of [window.id, window.shortLabel, window.label]) {
+    const key = classifyPeriodText(text);
+    if (key) {
+      return key;
+    }
+  }
+
+  const duration = window.durationSeconds;
+  if (typeof duration === "number" && Number.isFinite(duration)) {
+    if (duration >= 14_400 && duration <= 21_600) {
+      return "fiveHour";
+    }
+    if (duration >= 518_400 && duration <= 691_200) {
+      return "weekly";
+    }
+    if (duration >= 2_332_800 && duration <= 2_764_800) {
+      return "monthly";
+    }
+  }
+  return null;
+}
+
+const GENERIC_WEEKLY_PREFIXES = new Set(["all", "overall", "total"]);
+
+function isPrimaryOverallWeeklyWindow(window: UsageWindow): boolean {
+  let matchedWeekly = false;
+  for (const text of [window.label, window.shortLabel, window.id]) {
+    if (!text || !text.trim()) {
+      continue;
+    }
+    const match = matchWindowPeriodText(text);
+    if (!match || match.key !== "weekly") {
+      continue;
+    }
+    matchedWeekly = true;
+    if (!match.prefix) {
+      continue;
+    }
+    const normalizedPrefix = match.prefix
+      .replace(/^[\s·\-/]+|[\s·\-/]+$/g, "")
+      .trim()
+      .toLowerCase();
+    if (!GENERIC_WEEKLY_PREFIXES.has(normalizedPrefix)) {
+      return false;
+    }
+  }
+  return matchedWeekly;
+}
+
+export function findCompanionWeeklyWindow(
+  meter: SidebarMeter,
+  displayedMeters: readonly SidebarMeter[],
+): UsageWindow | null {
+  if (classifyWindowPeriod(meter.window) !== "fiveHour") {
+    return null;
+  }
+
+  const alreadyHasWeekly = displayedMeters.some(
+    (displayed) =>
+      displayed.entry.id === meter.entry.id &&
+      classifyWindowPeriod(displayed.window) === "weekly",
+  );
+  if (alreadyHasWeekly) {
+    return null;
+  }
+
+  const weeklyCandidates = meter.entry.windows.filter(
+    (window) =>
+      window.id !== meter.window.id &&
+      classifyWindowPeriod(window) === "weekly",
+  );
+  if (weeklyCandidates.length === 0) {
+    return null;
+  }
+
+  const primarySummary = weeklyCandidates.find(
+    (window) => window.summary && isPrimaryOverallWeeklyWindow(window),
+  );
+  if (primarySummary) {
+    return primarySummary;
+  }
+
+  const primary = weeklyCandidates.find((window) =>
+    isPrimaryOverallWeeklyWindow(window),
+  );
+  if (primary) {
+    return primary;
+  }
+
+  const anySummary = weeklyCandidates.find((window) => window.summary);
+  if (anySummary) {
+    return anySummary;
+  }
+
+  return weeklyCandidates[0] ?? null;
+}
+
+export function expandCollapsedGroupMeters(
+  group: CollapsedProviderSummaryGroup,
+  displayedMeters: readonly SidebarMeter[],
+  showCompanionWeekly: boolean,
+): SidebarMeter[] {
+  if (!showCompanionWeekly) {
+    return [...group.meters];
+  }
+
+  const expanded: SidebarMeter[] = [];
+  const presentWindowIds = new Set(
+    group.meters.map((meter) => meter.window.id),
+  );
+  const presentKeys = new Set(group.meters.map((meter) => meter.key));
+
+  for (const meter of group.meters) {
+    expanded.push(meter);
+    const companion = findCompanionWeeklyWindow(meter, displayedMeters);
+    if (!companion || presentWindowIds.has(companion.id)) {
+      continue;
+    }
+    const companionKey =
+      companion.key || makeWindowKey(group.entry.id, companion.id);
+    if (presentKeys.has(companionKey)) {
+      continue;
+    }
+    expanded.push({
+      key: companionKey,
+      entry: group.entry,
+      window: companion,
+    });
+    presentWindowIds.add(companion.id);
+    presentKeys.add(companionKey);
+  }
+
+  return expanded;
 }
 
 export function resolvePinnedMeterLabel(

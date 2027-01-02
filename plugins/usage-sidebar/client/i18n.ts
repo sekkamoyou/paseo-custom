@@ -67,6 +67,9 @@ export const messages = defineTranslations({
         showResetCountdownLabel: "Show reset countdown",
         showResetCountdownHint:
           "Show a compact reset time next to each item name.",
+        showCompanionWeeklyLabel: "Show weekly beside 5h limit",
+        showCompanionWeeklyHint:
+          "Display the matching weekly percentage next to each pinned 5-hour meter.",
         refreshTitle: "Refresh",
         refreshIntervalLabel: "Auto-refresh interval",
         refreshIntervalHint:
@@ -106,6 +109,7 @@ export const messages = defineTranslations({
       window: {
         fiveHour: "5h",
         weekly: "Weekly",
+        weeklyShort: "W",
         monthly: "Monthly",
       },
     },
@@ -173,6 +177,9 @@ export const messages = defineTranslations({
         showResetCountdownLabel: "초기화 카운트다운 표시",
         showResetCountdownHint:
           "항목명 옆에 남은 초기화 시간을 간결하게 표시합니다.",
+        showCompanionWeeklyLabel: "5시간 제한 옆에 주간 사용량 표시",
+        showCompanionWeeklyHint:
+          "고정된 5시간 사용량 옆에 같은 계정의 주간 퍼센트를 함께 표시합니다.",
         refreshTitle: "새로고침",
         refreshIntervalLabel: "자동 새로고침 간격",
         refreshIntervalHint:
@@ -210,6 +217,7 @@ export const messages = defineTranslations({
       window: {
         fiveHour: "5시간",
         weekly: "주간",
+        weeklyShort: "주",
         monthly: "월간",
       },
     },
@@ -277,6 +285,9 @@ export const messages = defineTranslations({
         showResetCountdownLabel: "リセットまでの時間を表示",
         showResetCountdownHint:
           "項目名の横にリセットまでの残り時間を簡潔に表示します。",
+        showCompanionWeeklyLabel: "5時間制限の横に週間使用量を表示",
+        showCompanionWeeklyHint:
+          "固定された5時間メーターの横に同じアカウントの週間パーセントを表示します。",
         refreshTitle: "更新",
         refreshIntervalLabel: "自動更新の間隔",
         refreshIntervalHint:
@@ -315,6 +326,7 @@ export const messages = defineTranslations({
       window: {
         fiveHour: "5時間",
         weekly: "週間",
+        weeklyShort: "週",
         monthly: "月間",
       },
     },

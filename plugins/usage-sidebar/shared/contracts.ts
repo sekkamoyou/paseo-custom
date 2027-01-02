@@ -20,6 +20,8 @@ export const UsageSidebarSettingsSchema = z.object({
   showPaceMarker: z.boolean().default(true),
   /** Show compact reset countdown (e.g. 32m, 5h, 3d) beside percentages. */
   showResetCountdown: z.boolean().default(true),
+  /** Show the matching weekly percentage beside pinned 5-hour meters. */
+  showCompanionWeekly: z.boolean().default(true),
   /** Collapse the resident mini-meters under the sidebar item. */
   compactCollapsed: z.boolean().default(false),
   /** Auto-refresh interval in seconds. */
@@ -35,6 +37,7 @@ export const DEFAULT_USAGE_SIDEBAR_SETTINGS: UsageSidebarSettingsValues = {
   displayMode: "used",
   showPaceMarker: true,
   showResetCountdown: true,
+  showCompanionWeekly: true,
   compactCollapsed: false,
   refreshIntervalSec: 60,
 };
