@@ -5,6 +5,10 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 
 ## `section-sidebar`
 
+### `0.7.0` (2027-01-02)
+- **Workspace context menu**: Replaced opening the edit modal directly on right-click, long-press, or `⋯` with an adaptive context menu (cursor-anchored floating menu on desktop/web with global outside-click, iframe blur, and `Esc` dismissal; touch-friendly action sheet modal on mobile) featuring Rename/Edit, Pin/Unpin, Open in split view, Copy path, Copy branch name, and two-step Archive confirmation.
+- **Mark as read / unread & Mark all as read**: Added per-workspace **Mark as read** (including nested subagent workspaces), **Mark as unread** (for `done` workspaces), and **Mark all as read** (across all online-host workspaces, subagents, and standalone sessions with live unread count) via Paseo's native `clearAttention()` / `markUnread()` APIs with graceful fallback on older hosts.
+
 ### `0.6.6` (2026-12-31)
 - **Keep parent workspaces active while subagents run**: Roll up live `running` and `needs_input` statuses from nested subagent workspaces into their parent workspace row so an idle/waiting parent remains visible in pinned Active sessions with a compact subagent activity badge (`↳ N`), while always preserving an active parent's own status and ignoring finished-but-unread `attention`/`failed` subagents.
 
