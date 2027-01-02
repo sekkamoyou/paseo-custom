@@ -49,4 +49,66 @@ describe("section-sidebar i18n", () => {
   test("falls back to English for unsupported locales", () => {
     expect(resolveFor("fr", "plugin.sidebarTitle")).toBe("Section Sidebar");
   });
+
+  test("covers workspace context menu and read-state keys with matching placeholders", () => {
+    const newKeys = [
+      "workspaceMenu.markRead",
+      "workspaceMenu.markUnread",
+      "workspaceMenu.markAllRead",
+      "workspaceMenu.markAllReadCount",
+      "workspaceMenu.renameEdit",
+      "workspaceMenu.copyPath",
+      "workspaceMenu.copyBranch",
+      "workspaceMenu.archiveWorkspace",
+      "workspaceMenu.confirmArchive",
+      "toast.workspaceMarkedRead",
+      "toast.workspaceMarkedUnread",
+      "toast.allMarkedRead",
+      "toast.nothingToMarkRead",
+      "toast.markReadUnsupported",
+      "toast.markReadFailed",
+      "toast.pathCopied",
+      "toast.branchCopied",
+      "toast.copyFailed",
+    ] as const;
+
+    expect(resolveFor("en", "workspaceMenu.markRead")).toBe("Mark as read");
+    expect(resolveFor("ko", "workspaceMenu.markRead")).toBe("읽음으로 표시");
+    expect(resolveFor("ja", "workspaceMenu.markRead")).toBe("既読にする");
+    expect(
+      resolveFor("en", "workspaceMenu.markAllReadCount", { count: 3 }),
+    ).toBe("Mark all as read (3)");
+    expect(
+      resolveFor("ko", "workspaceMenu.markAllReadCount", { count: 3 }),
+    ).toBe("모두 읽음 처리 (3)");
+    expect(
+      resolveFor("ja", "workspaceMenu.markAllReadCount", { count: 3 }),
+    ).toBe("すべて既読にする (3)");
+    expect(resolveFor("en", "toast.allMarkedRead", { count: 2 })).toBe(
+      "Marked 2 workspaces as read.",
+    );
+    expect(resolveFor("ko", "toast.allMarkedRead", { count: 2 })).toBe(
+      "2개 항목을 읽음 처리했습니다.",
+    );
+
+    const resources = messages.resources as Record<
+      string,
+      Record<string, Record<string, string>>
+    >;
+    const placeholders = (value: string) =>
+      Array.from(value.matchAll(/\{\{(\w+)\}\}/g), (match) => match[1]).sort();
+
+    for (const key of newKeys) {
+      const [group, name] = key.split(".");
+      const values = (["en", "ko", "ja"] as const).map(
+        (locale) => resources[locale]?.[group]?.[name],
+      );
+      expect(values.every((value) => typeof value === "string")).toBe(true);
+      expect(
+        new Set(
+          values.map((value) => JSON.stringify(placeholders(value ?? ""))),
+        ).size,
+      ).toBe(1);
+    }
+  });
 });

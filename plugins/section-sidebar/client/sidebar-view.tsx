@@ -16,6 +16,7 @@ import {
   useAgent,
   useAgents,
   useHosts,
+  usePaseo,
   useProject,
   useProjects,
   useRpc,
@@ -106,6 +107,11 @@ import {
   projectIconClearRpc,
   projectIconSetRpc,
 } from "../shared/rpc";
+import {
+  collectClearableWorkspaceKeys,
+  collectSubtreeWorkspaceKeys,
+  hasClearableAttentionInSubtree,
+} from "../shared/workspace-read-state";
 import { AddProjectModal } from "./add-project-modal";
 import { AssignProjectModal } from "./assign-modal";
 import { messages } from "./i18n";
@@ -124,12 +130,34 @@ import {
 import { SectionModal } from "./section-modal";
 import { useSplitBridge } from "./split-bridge";
 import { useCategorySettings, useSidebarCollapseState } from "./use-category-settings";
+import {
+  WorkspaceContextMenu,
+  type WorkspaceMenuAnchor,
+  type WorkspaceMenuContainer,
+} from "./workspace-context-menu";
+import {
+  clearAgentAttention,
+  clearWorkspaceAttention,
+  markWorkspaceUnread as markWorkspaceUnreadAction,
+} from "./workspace-read-state-actions";
 
 function SidebarText({ style, ...props }: TextProps) {
   return <Text selectable={false} style={[styles.noSelect, style]} {...props} />;
 }
 
-function contextMenuProps(onOpenMenu?: () => void): Record<string, unknown> {
+interface MenuClientAnchor {
+  clientX: number;
+  clientY: number;
+}
+
+type OpenWorkspaceMenu = (
+  workspace: PluginWorkspaceSnapshot,
+  anchor?: MenuClientAnchor,
+) => void;
+
+function contextMenuProps(
+  onOpenMenu?: (anchor?: MenuClientAnchor) => void,
+): Record<string, unknown> {
   if (!onOpenMenu) {
     return {};
   }
@@ -137,12 +165,84 @@ function contextMenuProps(onOpenMenu?: () => void): Record<string, unknown> {
     onContextMenu: (event: {
       preventDefault?: () => void;
       stopPropagation?: () => void;
+      clientX?: number;
+      clientY?: number;
+      nativeEvent?: {
+        clientX?: number;
+        clientY?: number;
+        pageX?: number;
+        pageY?: number;
+      };
     }) => {
       event.preventDefault?.();
       event.stopPropagation?.();
-      onOpenMenu();
+      const native = event.nativeEvent;
+      const x = event.clientX ?? native?.clientX ?? native?.pageX;
+      const y = event.clientY ?? native?.clientY ?? native?.pageY;
+      onOpenMenu(
+        typeof x === "number" && typeof y === "number"
+          ? { clientX: x, clientY: y }
+          : undefined,
+      );
     },
   };
+}
+
+function summarizeReadStateResults(
+  results: readonly PromiseSettledResult<string>[],
+): { cleared: number; unsupported: number; failed: number } {
+  let cleared = 0;
+  let unsupported = 0;
+  let failed = 0;
+  for (const result of results) {
+    const value = result.status === "fulfilled" ? result.value : "failed";
+    if (value === "cleared") {
+      cleared += 1;
+    } else if (value === "unsupported") {
+      unsupported += 1;
+    } else {
+      failed += 1;
+    }
+  }
+  return { cleared, unsupported, failed };
+}
+
+function getAnchorFromPressEvent(event: unknown): MenuClientAnchor | undefined {
+  if (!event || typeof event !== "object") {
+    return undefined;
+  }
+  const candidate = event as {
+    nativeEvent?: {
+      clientX?: number;
+      clientY?: number;
+      pageX?: number;
+      pageY?: number;
+    };
+    currentTarget?: {
+      getBoundingClientRect?: () => {
+        left?: number;
+        top?: number;
+        right?: number;
+        bottom?: number;
+      };
+    };
+  };
+  const target = candidate.currentTarget;
+  if (target?.getBoundingClientRect) {
+    const rect = target.getBoundingClientRect();
+    const x = rect.right ?? rect.left;
+    const y = rect.bottom ?? rect.top;
+    if (typeof x === "number" && typeof y === "number") {
+      return { clientX: x, clientY: y };
+    }
+  }
+  const native = candidate.nativeEvent;
+  const x = native?.clientX ?? native?.pageX;
+  const y = native?.clientY ?? native?.pageY;
+  if (typeof x === "number" && typeof y === "number") {
+    return { clientX: x, clientY: y };
+  }
+  return undefined;
 }
 
 type DropPosition = "before" | "after";
@@ -165,6 +265,12 @@ interface WorkspaceNestMeta {
   branch: string;
   displayName: string;
   indicator: string;
+}
+
+interface WorkspaceContextMenuTarget {
+  workspace: PluginWorkspaceSnapshot;
+  anchor: WorkspaceMenuAnchor | null;
+  containerSize: WorkspaceMenuContainer | null;
 }
 
 function getPointerClientY(event: PointerEvent): number {
@@ -996,7 +1102,7 @@ interface ActiveWorkspaceRowProps {
   effectiveIndicator?: ActiveStatusKey | null;
   activeSubagentCount?: number;
   onPress(ref: WorkspaceRef): void;
-  onEdit(workspace: PluginWorkspaceSnapshot): void;
+  onOpenMenu: OpenWorkspaceMenu;
   onOpenInSplit?: OpenWorkspaceInSplit;
 }
 
@@ -1011,7 +1117,7 @@ function ActiveWorkspaceRow({
   effectiveIndicator,
   activeSubagentCount = 0,
   onPress,
-  onEdit,
+  onOpenMenu,
   onOpenInSplit,
 }: ActiveWorkspaceRowProps) {
   const { t } = useTranslation(messages);
@@ -1051,7 +1157,7 @@ function ActiveWorkspaceRow({
 
   return (
     <View
-      {...contextMenuProps(() => onEdit(workspace))}
+      {...contextMenuProps((anchor) => onOpenMenu(workspace, anchor))}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => setHovered(false)}
       style={[
@@ -1069,7 +1175,9 @@ function ActiveWorkspaceRow({
         accessibilityRole="button"
         accessibilityLabel={label}
         onPress={() => onPress(workspace.ref)}
-        onLongPress={() => onEdit(workspace)}
+        onLongPress={(event) =>
+          onOpenMenu(workspace, getAnchorFromPressEvent(event))
+        }
         style={({ pressed }) => [
           styles.workspaceMainPress,
           { opacity: pressed ? 0.75 : 1 },
@@ -1219,7 +1327,9 @@ function ActiveWorkspaceRow({
           accessibilityRole="button"
           accessibilityLabel={t("sidebar.editWorkspaceLabel", { label })}
           hitSlop={4}
-          onPress={() => onEdit(workspace)}
+          onPress={(event) =>
+            onOpenMenu(workspace, getAnchorFromPressEvent(event))
+          }
           style={({ pressed }) => [
             styles.rowActionBtn,
             {
@@ -1256,7 +1366,7 @@ interface WorkspaceRowItemProps {
   drag: WorkspaceDragController;
   dragEnabled?: boolean;
   onPress(ref: WorkspaceRef): void;
-  onEdit(workspace: PluginWorkspaceSnapshot): void;
+  onOpenMenu: OpenWorkspaceMenu;
   onOpenInSplit?: OpenWorkspaceInSplit;
 }
 
@@ -1281,7 +1391,7 @@ function WorkspaceRowItem({
   drag,
   dragEnabled = true,
   onPress,
-  onEdit,
+  onOpenMenu,
   onOpenInSplit,
 }: WorkspaceRowItemProps) {
   const { t } = useTranslation(messages);
@@ -1346,7 +1456,7 @@ function WorkspaceRowItem({
   return (
     <>
     <View
-      {...contextMenuProps(() => onEdit(workspace))}
+      {...contextMenuProps((anchor) => onOpenMenu(workspace, anchor))}
       onLayout={(event) => {
         rowHeightRef.current = event.nativeEvent.layout.height;
       }}
@@ -1407,11 +1517,11 @@ function WorkspaceRowItem({
           }
           onPress(workspace.ref);
         }}
-        onLongPress={() => {
+        onLongPress={(event) => {
           if (drag.dragState) {
             return;
           }
-          onEdit(workspace);
+          onOpenMenu(workspace, getAnchorFromPressEvent(event));
         }}
         style={({ pressed }) => [
           styles.workspaceMainPress,
@@ -1615,7 +1725,9 @@ function WorkspaceRowItem({
           accessibilityRole="button"
           accessibilityLabel={t("sidebar.editWorkspaceLabel", { label })}
           hitSlop={4}
-          onPress={() => onEdit(workspace)}
+          onPress={(event) =>
+            onOpenMenu(workspace, getAnchorFromPressEvent(event))
+          }
           style={({ pressed }) => [
             styles.rowActionBtn,
             {
@@ -1658,7 +1770,7 @@ function WorkspaceRowItem({
             drag={drag}
             dragEnabled={false}
             onPress={onPress}
-            onEdit={onEdit}
+            onOpenMenu={onOpenMenu}
             onOpenInSplit={onOpenInSplit}
           />
         ))}
@@ -1850,7 +1962,7 @@ interface ProjectGroupItemProps {
   projectDrag: ProjectDragController;
   onToggleCollapse(projectKey: string): void;
   onOpenWorkspace(ref: WorkspaceRef): void;
-  onEditWorkspace(workspace: PluginWorkspaceSnapshot): void;
+  onOpenWorkspaceMenu: OpenWorkspaceMenu;
   onOpenWorkspaceInSplit?: OpenWorkspaceInSplit;
   onOpenProject(ref: ProjectRef): void;
   onManageProject(project: PluginProjectSnapshot): void;
@@ -1881,7 +1993,7 @@ function ProjectGroupItem({
   projectDrag,
   onToggleCollapse,
   onOpenWorkspace,
-  onEditWorkspace,
+  onOpenWorkspaceMenu,
   onOpenWorkspaceInSplit,
   onOpenProject,
   onManageProject,
@@ -2145,7 +2257,7 @@ function ProjectGroupItem({
                 drag={drag}
                 dragEnabled={sortMode === "custom"}
                 onPress={onOpenWorkspace}
-                onEdit={onEditWorkspace}
+                onOpenMenu={onOpenWorkspaceMenu}
                 onOpenInSplit={onOpenWorkspaceInSplit}
               />
             ))}
@@ -2203,7 +2315,7 @@ interface FallbackProjectGroupItemProps {
   projectDrag: ProjectDragController;
   onToggleCollapse(projectKey: string): void;
   onOpenWorkspace(ref: WorkspaceRef): void;
-  onEditWorkspace(workspace: PluginWorkspaceSnapshot): void;
+  onOpenWorkspaceMenu: OpenWorkspaceMenu;
   onOpenWorkspaceInSplit?: OpenWorkspaceInSplit;
   onOpenProject(ref: ProjectRef): void;
   onManageSyntheticProject(project: PluginProjectSnapshot): void;
@@ -2235,7 +2347,7 @@ function FallbackProjectGroupItem({
   projectDrag,
   onToggleCollapse,
   onOpenWorkspace,
-  onEditWorkspace,
+  onOpenWorkspaceMenu,
   onOpenWorkspaceInSplit,
   onOpenProject,
   onManageSyntheticProject,
@@ -2516,7 +2628,7 @@ function FallbackProjectGroupItem({
               drag={drag}
               dragEnabled={sortMode === "custom"}
               onPress={onOpenWorkspace}
-              onEdit={onEditWorkspace}
+              onOpenMenu={onOpenWorkspaceMenu}
               onOpenInSplit={onOpenWorkspaceInSplit}
             />
           ))}
@@ -3099,8 +3211,12 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
     const clearProjectIconRpc = useRpc(projectIconClearRpc);
     const allProjectRefs = useProjects();
     const toast = useToast();
+    const paseo = usePaseo();
     const splitBridge = useSplitBridge();
+    const sidebarRootRef = useRef<View | null>(null);
     const [deletingProject, setDeletingProject] = useState(false);
+    const [workspaceMenuTarget, setWorkspaceMenuTarget] =
+      useState<WorkspaceContextMenuTarget | null>(null);
     const {
       collapsedSections,
       collapsedProjects,
@@ -3569,6 +3685,13 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
       where: (workspace) => !workspace.background,
       orderBy: compareWorkspaceForMode,
     });
+    const visibleWorkspaceRefByKey = useMemo(() => {
+      const map = new Map<string, WorkspaceRef>();
+      for (const ref of visibleWorkspaceRefs) {
+        map.set(ref.key, ref);
+      }
+      return map;
+    }, [visibleWorkspaceRefs]);
 
     const workspaceNestMetaGroups = useWorkspaces({
       hosts: activeHostFilter,
@@ -3631,6 +3754,81 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
       },
       [workspaceNestMetaGroups],
     );
+
+    const allOnlineWorkspaceStateGroups = useWorkspaces({
+      where: (workspace) =>
+        !workspace.background &&
+        isHostOnline(workspace.hostId, onlineHostIds, hosts.length),
+      groupBy: (workspace) =>
+        JSON.stringify([
+          workspace.ref.key,
+          workspace.hostId,
+          workspace.indicator,
+        ]),
+    });
+    const allOnlineWorkspaceState = useMemo(() => {
+      const refByKey = new Map<string, WorkspaceRef>();
+      const indicatorByKey = new Map<string, string>();
+      for (const group of allOnlineWorkspaceStateGroups) {
+        try {
+          const parsed: unknown = JSON.parse(group.key);
+          if (!Array.isArray(parsed) || parsed.length < 3) {
+            continue;
+          }
+          const [workspaceKey, , indicator] = parsed;
+          if (
+            typeof workspaceKey !== "string" ||
+            workspaceKey.length === 0 ||
+            typeof indicator !== "string"
+          ) {
+            continue;
+          }
+          const ref = group.items[0];
+          if (!ref) {
+            continue;
+          }
+          refByKey.set(workspaceKey, ref);
+          indicatorByKey.set(workspaceKey, indicator);
+        } catch {
+          // Ignore malformed group keys.
+        }
+      }
+      return { refByKey, indicatorByKey };
+    }, [allOnlineWorkspaceStateGroups]);
+
+    const clearableAllWorkspaceKeys = useMemo(
+      () =>
+        collectClearableWorkspaceKeys(
+          Array.from(allOnlineWorkspaceState.refByKey.keys()),
+          allOnlineWorkspaceState.indicatorByKey,
+        ),
+      [allOnlineWorkspaceState],
+    );
+
+    const clearableOrphanAgentRefs = useAgents({
+      where: (agent) => {
+        if (agent.background || agent.parentAgent !== null) {
+          return false;
+        }
+        if (!isHostOnline(agent.hostId, onlineHostIds, hosts.length)) {
+          return false;
+        }
+        if (!agent.requiresAttention) {
+          return false;
+        }
+        if (
+          agent.attentionReason !== "finished" &&
+          agent.attentionReason !== "error"
+        ) {
+          return false;
+        }
+        const workspaceKey =
+          agent.workspace?.key ?? agent.workspaceId ?? agent.id;
+        return !allOnlineWorkspaceState.refByKey.has(workspaceKey);
+      },
+    });
+    const clearableAllCount =
+      clearableAllWorkspaceKeys.length + clearableOrphanAgentRefs.length;
 
     const nestableWorkspaces = useMemo(
       () =>
@@ -4474,6 +4672,226 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
     const onOpenAgentInSplit = openInSplit
       ? (agent: PluginAgentSnapshot) => openInSplit(agent.ref, agent.title ?? undefined)
       : undefined;
+
+    const openWorkspaceMenu = useCallback<OpenWorkspaceMenu>(
+      (workspace, clientAnchor) => {
+        const rootNode = sidebarRootRef.current as unknown as {
+          getBoundingClientRect?: () => {
+            left: number;
+            top: number;
+            width: number;
+            height: number;
+          };
+        } | null;
+        const rect =
+          Platform.OS === "web"
+            ? rootNode?.getBoundingClientRect?.()
+            : undefined;
+        if (rect) {
+          const containerSize: WorkspaceMenuContainer = {
+            width: rect.width,
+            height: rect.height,
+          };
+          const anchor: WorkspaceMenuAnchor = clientAnchor
+            ? {
+                x: clientAnchor.clientX - rect.left,
+                y: clientAnchor.clientY - rect.top,
+              }
+            : { x: rect.width - 16, y: 72 };
+          setWorkspaceMenuTarget({ workspace, anchor, containerSize });
+        } else {
+          setWorkspaceMenuTarget({
+            workspace,
+            anchor: null,
+            containerSize: null,
+          });
+        }
+      },
+      [],
+    );
+
+    useEffect(() => {
+      if (!workspaceMenuTarget) {
+        return;
+      }
+      if (!workspaceOriginByKey.has(workspaceMenuTarget.workspace.ref.key)) {
+        setWorkspaceMenuTarget(null);
+      }
+    }, [workspaceMenuTarget, workspaceOriginByKey]);
+
+    const workspaceMenuHasClearableAttention = useMemo(() => {
+      if (!workspaceMenuTarget) {
+        return false;
+      }
+      const targetKey = workspaceMenuTarget.workspace.ref.key;
+      const indicatorByWorkspaceKey = new Map<string, string>();
+      for (const [key, meta] of workspaceNestMetaByKey) {
+        indicatorByWorkspaceKey.set(key, meta.indicator);
+      }
+      indicatorByWorkspaceKey.set(
+        targetKey,
+        workspaceNestMetaByKey.get(targetKey)?.indicator ??
+          (workspaceMenuTarget.workspace.indicator as string),
+      );
+      return hasClearableAttentionInSubtree(
+        targetKey,
+        childKeysByParentKey,
+        indicatorByWorkspaceKey,
+      );
+    }, [
+      workspaceMenuTarget,
+      workspaceNestMetaByKey,
+      childKeysByParentKey,
+    ]);
+
+    const handleMarkWorkspaceRead = useCallback(
+      async (workspace: PluginWorkspaceSnapshot) => {
+        try {
+          const indicatorByWorkspaceKey = new Map<string, string>();
+          for (const [key, meta] of workspaceNestMetaByKey) {
+            indicatorByWorkspaceKey.set(key, meta.indicator);
+          }
+          indicatorByWorkspaceKey.set(
+            workspace.ref.key,
+            workspace.indicator as string,
+          );
+          const clearableKeys = collectClearableWorkspaceKeys(
+            collectSubtreeWorkspaceKeys(
+              workspace.ref.key,
+              childKeysByParentKey,
+            ),
+            indicatorByWorkspaceKey,
+          );
+          const refs: WorkspaceRef[] = [];
+          for (const key of clearableKeys) {
+            const ref =
+              visibleWorkspaceRefByKey.get(key) ??
+              (key === workspace.ref.key ? workspace.ref : undefined);
+            if (ref) {
+              refs.push(ref);
+            }
+          }
+          if (refs.length === 0) {
+            toast.show(t("toast.nothingToMarkRead"), { durationMs: 2000 });
+            return;
+          }
+          const results = await Promise.allSettled(
+            refs.map((ref) => clearWorkspaceAttention(paseo, ref)),
+          );
+          const { cleared, unsupported } =
+            summarizeReadStateResults(results);
+          if (cleared > 0) {
+            toast.show(t("toast.workspaceMarkedRead"), {
+              variant: "success",
+              durationMs: 2000,
+            });
+          } else if (unsupported > 0) {
+            toast.show(t("toast.markReadUnsupported"), {
+              variant: "warning",
+              durationMs: 2500,
+            });
+          } else {
+            toast.error(t("toast.markReadFailed"));
+          }
+        } catch {
+          toast.error(t("toast.markReadFailed"));
+        }
+      },
+      [
+        childKeysByParentKey,
+        visibleWorkspaceRefByKey,
+        workspaceNestMetaByKey,
+        paseo,
+        toast,
+        t,
+      ],
+    );
+
+    const handleMarkWorkspaceUnread = useCallback(
+      async (workspace: PluginWorkspaceSnapshot) => {
+        try {
+          const result = await markWorkspaceUnreadAction(
+            paseo,
+            workspace.ref,
+          );
+          if (result === "cleared") {
+            toast.show(t("toast.workspaceMarkedUnread"), {
+              variant: "success",
+              durationMs: 2000,
+            });
+          } else if (result === "unsupported") {
+            toast.show(t("toast.markReadUnsupported"), {
+              variant: "warning",
+              durationMs: 2500,
+            });
+          } else {
+            toast.error(t("toast.markReadFailed"));
+          }
+        } catch {
+          toast.error(t("toast.markReadFailed"));
+        }
+      },
+      [paseo, toast, t],
+    );
+
+    const handleMarkAllRead = useCallback(async () => {
+      try {
+        const workspaceRefs: WorkspaceRef[] = [];
+        for (const key of clearableAllWorkspaceKeys) {
+          const ref = allOnlineWorkspaceState.refByKey.get(key);
+          if (ref) {
+            workspaceRefs.push(ref);
+          }
+        }
+        const agentRefs = clearableOrphanAgentRefs;
+        if (workspaceRefs.length === 0 && agentRefs.length === 0) {
+          toast.show(t("toast.nothingToMarkRead"), { durationMs: 2000 });
+          return;
+        }
+        const results = await Promise.allSettled([
+          ...workspaceRefs.map((ref) => clearWorkspaceAttention(paseo, ref)),
+          ...agentRefs.map((ref) => clearAgentAttention(paseo, ref)),
+        ]);
+        const { cleared, unsupported } = summarizeReadStateResults(results);
+        if (cleared > 0) {
+          toast.show(t("toast.allMarkedRead", { count: cleared }), {
+            variant: "success",
+            durationMs: 2500,
+          });
+        } else if (unsupported > 0) {
+          toast.show(t("toast.markReadUnsupported"), {
+            variant: "warning",
+            durationMs: 2500,
+          });
+        } else {
+          toast.error(t("toast.markReadFailed"));
+        }
+      } catch {
+        toast.error(t("toast.markReadFailed"));
+      }
+    }, [
+      clearableAllWorkspaceKeys,
+      allOnlineWorkspaceState,
+      clearableOrphanAgentRefs,
+      paseo,
+      toast,
+      t,
+    ]);
+
+    const workspaceMenuOnOpenInSplit =
+      workspaceMenuTarget &&
+      onOpenWorkspaceInSplit &&
+      (agentsByWorkspaceKey.get(workspaceMenuTarget.workspace.ref.key)?.length ??
+        0) > 0
+        ? (workspace: PluginWorkspaceSnapshot) => {
+            const agentRef = agentsByWorkspaceKey.get(workspace.ref.key)?.[0];
+            if (!agentRef) {
+              return false;
+            }
+            return onOpenWorkspaceInSplit(workspace, agentRef);
+          }
+        : undefined;
+
     const editingWorkspaceAgent = editingWorkspace && editingWorkspace.ref.key !== activeWorkspaceKey
       ? agentsByWorkspaceKey.get(editingWorkspace.ref.key)?.[0]
       : undefined;
@@ -4522,7 +4940,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
 
     return (
       <ProjectIconsProvider projects={projectIconDescriptors}>
-        <View style={styles.root}>
+        <View ref={sidebarRootRef} style={styles.root}>
         {hosts.length > 1 ? (
           <View style={[styles.hostBar, { borderBottomColor: theme.colors.border }]}>
             <ScrollView
@@ -4703,7 +5121,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                           )?.activeCount ?? 0
                         }
                         onPress={handleOpenWorkspace}
-                        onEdit={setEditingWorkspace}
+                        onOpenMenu={openWorkspaceMenu}
                         onOpenInSplit={onOpenWorkspaceInSplit}
                       />
                     );
@@ -4813,7 +5231,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                           projectDrag={projectDrag}
                           onToggleCollapse={toggleProject}
                           onOpenWorkspace={handleOpenWorkspace}
-                          onEditWorkspace={setEditingWorkspace}
+                          onOpenWorkspaceMenu={openWorkspaceMenu}
                           onOpenWorkspaceInSplit={onOpenWorkspaceInSplit}
                           onOpenProject={handleOpenProject}
                           onManageProject={setAssignModalProject}
@@ -4851,7 +5269,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                           projectDrag={projectDrag}
                           onToggleCollapse={toggleProject}
                           onOpenWorkspace={handleOpenWorkspace}
-                          onEditWorkspace={setEditingWorkspace}
+                          onOpenWorkspaceMenu={openWorkspaceMenu}
                           onOpenWorkspaceInSplit={onOpenWorkspaceInSplit}
                           onOpenProject={handleOpenProject}
                           onManageSyntheticProject={setAssignModalProject}
@@ -4947,7 +5365,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                       projectDrag={projectDrag}
                       onToggleCollapse={toggleProject}
                       onOpenWorkspace={handleOpenWorkspace}
-                      onEditWorkspace={setEditingWorkspace}
+                      onOpenWorkspaceMenu={openWorkspaceMenu}
                       onOpenWorkspaceInSplit={onOpenWorkspaceInSplit}
                       onOpenProject={handleOpenProject}
                       onManageProject={setAssignModalProject}
@@ -4985,7 +5403,7 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
                       projectDrag={projectDrag}
                       onToggleCollapse={toggleProject}
                       onOpenWorkspace={handleOpenWorkspace}
-                      onEditWorkspace={setEditingWorkspace}
+                      onOpenWorkspaceMenu={openWorkspaceMenu}
                       onOpenWorkspaceInSplit={onOpenWorkspaceInSplit}
                       onOpenProject={handleOpenProject}
                       onManageSyntheticProject={setAssignModalProject}
@@ -5697,6 +6115,23 @@ export function createSectionedSidebarView(openCategoriesSettings: () => void) {
             : undefined}
           canRename
         />
+
+        <WorkspaceContextMenu
+          open={workspaceMenuTarget !== null}
+          workspace={workspaceMenuTarget?.workspace ?? null}
+          theme={theme}
+          compact={layout.compact}
+          anchor={workspaceMenuTarget?.anchor ?? null}
+          containerSize={workspaceMenuTarget?.containerSize ?? null}
+          hasClearableAttention={workspaceMenuHasClearableAttention}
+          clearableAllCount={clearableAllCount}
+          onClose={() => setWorkspaceMenuTarget(null)}
+          onMarkRead={handleMarkWorkspaceRead}
+          onMarkUnread={handleMarkWorkspaceUnread}
+          onMarkAllRead={handleMarkAllRead}
+          onRenameEdit={(workspace) => setEditingWorkspace(workspace)}
+          onOpenInSplit={workspaceMenuOnOpenInSplit}
+        />
         </View>
       </ProjectIconsProvider>
     );
@@ -5757,6 +6192,7 @@ const styles = StyleSheet.create({
   },
   root: {
     flex: 1,
+    position: "relative",
   },
   toolbar: {
     flexDirection: "row",
