@@ -90,6 +90,9 @@ Each plugin follows independent semantic versioning (`<plugin-id>-vX.Y.Z` Git ta
 
 ## `usage-sidebar`
 
+### `0.3.0` (2027-01-02)
+- **Companion weekly percentage beside 5h meters**: Automatically displays the matching account's overall weekly percentage right beside each pinned 5-hour meter (e.g. `42% · W 18%` / `42% · 주 18%` / `42% · 週 18%` with independent tone coloring and Used/Remaining mode support, plus inline `42%·18%` in collapsed summary), keeping the single compact progress bar, suppressing duplicates when the weekly window is already pinned separately, and adding a `Show weekly beside 5h limit` toggle in Settings (enabled by default).
+
 ### `0.2.0` (2026-12-25)
 - **Collapsed single-row provider summary**: Collapsing the sidebar footer widget now hides the gauge icon and title and displays compact inline per-provider percentages (grouped by account as `[icon] 42%·18%` with full Used/Remaining and tone coloring) on a single row to save vertical space on compact screens.
 - **Plugin icon**: Added a 512×512 PNG manifest icon (`assets/icon.png`) styled as a cohesive amber squircle featuring the `Gauge` glyph.
